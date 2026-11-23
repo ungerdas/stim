@@ -83,8 +83,12 @@ Velg torrenter, trykk **Flytt til …** og velg målklient. Stim flytter én tor
 1. henter `.torrent`-filen fra kildeklienten og sjekker at den hører til riktig torrent
 2. legger den til **stoppet** i målklienten, pekt på filene der de ligger
 3. lar målklienten sjekke filene, og krever at den finner 100 %
-4. fjerner torrenten fra kildeklienten, **alltid uten å slette data** (kan slås av, så begge seeder)
-5. starter den i målklienten, og flytter eventuelt filene til en ny mappe
+4. fjerner torrenten fra kildeklienten, **alltid uten å slette data** (kan slås av, så begge seeder).
+   Svarer ikke kildeklienten (travel med disken), ser Stim etter om torrenten likevel ble fjernet, og
+   spør på nytt et par ganger før den gir opp
+5. starter den i målklienten, og flytter eventuelt filene til en ny mappe. Ingen klient forteller hvor
+   langt den har kommet med en flytting, så har målklienten SSH, måler Stim hvor mye som har kommet til
+   den nye mappen og viser prosent, fart og tid igjen
 
 Finner ikke målklienten alle filene, eller du avbryter før steg 4, fjernes kopien fra målklienten igjen og
 kilden er urørt.
@@ -106,9 +110,13 @@ Under **Filene** velger du om klientene deler disk:
 
 - **Samme server:** begge klientene må se filene på **samme sti**. Det gjelder for klienter som kjører som
   samme bruker på samme server, slik som på en seedboks. Kjører en av dem i Docker med andre mount-punkter,
-  vil sjekken i steg 3 feile, og ingenting blir endret.
+  vil sjekken i steg 3 feile, og ingenting blir endret. Vil du ha filene på en annen disk på samme server,
+  velg dette og «Flytt filene til en annen mappe»: da flytter målklienten filene selv, rett fra disk til
+  disk.
 - **En annen server:** Stim kopierer filene dit først (se under). Stim foreslår dette selv når kilden og
   målet ligger på ulike servere, ut fra SSH-verten, eller verten i adressen når SSH ikke er satt opp.
+  Velger du det for to klienter på samme server, advarer dialogen, for da går alle filene via Stim og
+  tilbake, og tilbyr å flytte på serveren i stedet.
 
 ### Mellom servere
 

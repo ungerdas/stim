@@ -57,8 +57,9 @@ type Item struct {
 	// TargetHash is the torrent's ID in the target client, which can differ
 	// from Hash for hybrid torrents (see client.Torrent.AltHash).
 	TargetHash string `json:"targetHash,omitempty"`
-	// Copy progress when moving between servers, in bytes; CopyStartedAt
-	// is Unix milliseconds.
+	// Copy progress when moving between servers, or while the target client
+	// moves the files to a new folder (measured over SSH, see watchMove), in
+	// bytes; CopyStartedAt is Unix milliseconds.
 	CopyTotal     int64 `json:"copyTotal,omitempty"`
 	CopyDone      int64 `json:"copyDone,omitempty"`
 	CopyStartedAt int64 `json:"copyStartedAt,omitempty"`
@@ -173,6 +174,7 @@ type Timing struct {
 	AppearWithin time.Duration // for an added torrent to show up
 	SettleFor    time.Duration // a check counts as finished after this long without "checking"
 	Overall      time.Duration // cap for one check or one move
+	RetryAfter   time.Duration // before asking a client again; longer each time
 }
 
 // DefaultTiming suits real clients.
@@ -182,7 +184,12 @@ var DefaultTiming = Timing{
 	AppearWithin: 30 * time.Second,
 	SettleFor:    4 * time.Second,
 	Overall:      24 * time.Hour,
+	RetryAfter:   10 * time.Second,
 }
+
+// removeAttempts is how often Stim asks the source client to let go of a
+// torrent the target has taken over.
+const removeAttempts = 3
 
 const keepFinishedJobs = 20
 
@@ -631,7 +638,7 @@ func (e *Engine) moveOne(ctx context.Context, job *Job, i int, g *groups) error 
 				srcClient = c
 			}
 		}
-		err := e.call(steady, func(ctx context.Context) error {
+		err := e.removeSource(steady, src, hash, func(ctx context.Context) error {
 			if deleteData {
 				return srcClient.Remove(ctx, []string{hash}, true)
 			}
@@ -663,9 +670,33 @@ func (e *Engine) moveOne(ctx context.Context, job *Job, i int, g *groups) error 
 	// other torrents use stay put, unless all of those are moved in this job
 	// too: then the last of them moves the files and the others follow.
 	if job.NewPath != "" && !samePath(job.NewPath, t.SavePath) {
-		return e.moveFiles(steady, job, i, g, srcInst, t, dst, dstClient, dstHash)
+		return e.moveFiles(steady, job, i, g, srcInst, t, tf, dst, dstClient, dstHash)
 	}
 	return nil
+}
+
+// removeSource removes a torrent from the source client once the target has
+// taken over. A client that is busy (a big check on the same disks) may not
+// answer in time and remove it anyway, or manage it when asked again: before
+// giving up, Stim looks whether the torrent is gone, and asks a few times.
+func (e *Engine) removeSource(ctx context.Context, src client.Transferer, hash string, remove func(context.Context) error) error {
+	var err error
+	for attempt := range removeAttempts {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return err
+			case <-time.After(time.Duration(attempt) * e.timing.RetryAfter):
+			}
+		}
+		if err = e.call(ctx, remove); err == nil {
+			return nil
+		}
+		if _, found, lookErr := e.lookupTorrent(ctx, src, hash); lookErr == nil && !found {
+			return nil
+		}
+	}
+	return err
 }
 
 // decideDelete settles whether removing a torrent copied to another server
@@ -697,7 +728,7 @@ func (e *Engine) decideDelete(ctx context.Context, job *Job, i int, g *groups, k
 }
 
 // moveFiles is step 7: the target client moves the files to the new folder.
-func (e *Engine) moveFiles(ctx context.Context, job *Job, i int, g *groups, srcInst store.Instance, t client.Torrent, dst client.Transferer, dstClient client.Client, dstHash string) error {
+func (e *Engine) moveFiles(ctx context.Context, job *Job, i int, g *groups, srcInst store.Instance, t client.Torrent, tf *torrentfile.File, dst client.Transferer, dstClient client.Client, dstHash string) error {
 	key := groupKey(srcInst, t)
 	isSelf := func(id, h string) bool { return id == job.TargetID && strings.EqualFold(h, dstHash) }
 	sh, err := e.sharers(ctx, srcInst, t, isSelf)
@@ -729,7 +760,14 @@ func (e *Engine) moveFiles(ctx context.Context, job *Job, i int, g *groups, srcI
 		_ = e.call(ctx, func(ctx context.Context) error { return dstClient.Pause(ctx, others) })
 	}
 	e.setState(job, i, StateMoving)
-	if err := e.relocate(ctx, dst, dstHash, job.NewPath); err != nil {
+	var layout *torrentfile.Layout
+	if l, err := tf.Layout(); err == nil {
+		layout = &l
+	}
+	stopWatch := e.watchMove(ctx, job, i, layout, job.NewPath)
+	err = e.relocate(ctx, dst, dstHash, job.NewPath)
+	stopWatch()
+	if err != nil {
 		if len(others) > 0 {
 			_ = e.call(ctx, func(ctx context.Context) error { return dstClient.Resume(ctx, others) })
 			for _, k := range waiting {

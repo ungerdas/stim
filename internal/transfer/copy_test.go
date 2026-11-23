@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ungerdas/stim/internal/client"
 	"github.com/ungerdas/stim/internal/remotefiles"
@@ -273,5 +274,87 @@ func TestCrossSeedLeftBehindKeepsOldFiles(t *testing.T) {
 	it := wait(t, e, job.ID)
 	if it.State != StateDone || it.Note != NoteShared || it.Shared != 1 || len(src.removedData) != 0 {
 		t.Fatalf("got %+v", it)
+	}
+}
+
+// A client moving files reports no progress; Stim measures the files
+// arriving in the new folder over SSH.
+func TestMoveProgressIsMeasured(t *testing.T) {
+	e, _, _, dst, hash, dir := across(t)
+	dst.moving = make(chan string, 1)
+	newDir := filepath.Join(dir, "C")
+	job, err := e.Start(request(hash, true, newDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	item := func() Item {
+		for _, j := range e.Jobs() {
+			if j.ID == job.ID {
+				return j.Items[0]
+			}
+		}
+		return Item{}
+	}
+	waitFor := func(what string, ok func(Item) bool) {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for !ok(item()) {
+			if time.Now().After(deadline) {
+				t.Fatalf("%s: item = %+v", what, item())
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
+	}
+
+	p := <-dst.moving
+	if p != newDir {
+		t.Fatalf("moved to %s, want %s", p, newDir)
+	}
+	waitFor("moving", func(it Item) bool { return it.State == StateMoving })
+	if it := item(); it.CopyTotal != 0 {
+		t.Errorf("progress before anything arrived: %+v", it)
+	}
+
+	// Two of the five bytes have arrived.
+	if err := os.MkdirAll(newDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(newDir, "a.mkv"), []byte("he"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	waitFor("two bytes", func(it Item) bool { return it.CopyTotal == 5 && it.CopyDone == 2 && it.CopyStartedAt > 0 })
+
+	if err := os.WriteFile(filepath.Join(newDir, "a.mkv"), []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	waitFor("all five", func(it Item) bool { return it.CopyDone == 5 })
+	dst.finishMove(hash, newDir)
+
+	it := wait(t, e, job.ID)
+	if it.State != StateDone {
+		t.Fatalf("state %s %s: %s", it.State, it.Code, it.Error)
+	}
+}
+
+// Without SSH to the target's server, a move still works; it just shows no
+// progress.
+func TestMoveWithoutSSHShowsNoProgress(t *testing.T) {
+	e, _, _, dst, hash, dir := across(t)
+	dst.inst.SSHHost = ""
+	dst.moving = make(chan string, 1)
+	newDir := filepath.Join(dir, "C")
+	job, err := e.Start(request(hash, true, newDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-dst.moving
+	_ = os.MkdirAll(newDir, 0o755)
+	_ = os.WriteFile(filepath.Join(newDir, "a.mkv"), []byte("hello"), 0o644)
+	time.Sleep(50 * time.Millisecond)
+	dst.finishMove(hash, newDir)
+	it := wait(t, e, job.ID)
+	if it.State != StateDone || it.CopyTotal != 0 {
+		t.Fatalf("item = %+v", it)
 	}
 }

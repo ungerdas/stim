@@ -132,6 +132,14 @@ export function MoveDialog({
   const targetConfig = configOf(targetId);
   const targetNotReady = copying && targetConfig !== undefined && !targetConfig.sshReady;
   const sourcesWithoutSSH = copying ? plan.sourceIds.filter((id) => !configOf(id)?.sshHost) : [];
+  // Copying between two clients on one machine sends every byte through
+  // Stim and back; the target client can move the files itself instead.
+  const targetServer = targetConfig?.server ?? '';
+  const copyingInPlace =
+    copying &&
+    targetServer !== '' &&
+    plan.sourceIds.length > 0 &&
+    plan.sourceIds.every((id) => configOf(id)?.server === targetServer);
 
   const pickTarget = (id: string) => {
     setTargetId(id);
@@ -289,7 +297,7 @@ export function MoveDialog({
                 <label className="target-option">
                   <input type="radio" name="mode" checked={!copying} onChange={() => setMode('same')} />
                   <span className="target-name">Samme server</span>
-                  <span className="target-sub">Målklienten bruker filene der de ligger</span>
+                  <span className="target-sub">Filene blir på serveren, der de er eller i en ny mappe</span>
                 </label>
                 <label className="target-option">
                   <input type="radio" name="mode" checked={copying} onChange={() => setMode('copy')} />
@@ -305,6 +313,29 @@ export function MoveDialog({
               {plan.otherServer.map(nameOf).join(', ')} ser ut til å kjøre på en annen server enn {nameOf(targetId)}.
               Da finner ikke målklienten filene, og flyttingen rulles tilbake. Velg «En annen server» for å kopiere dem.
             </p>
+          )}
+
+          {copyingInPlace && (
+            <div className="status-bad">
+              <p>
+                {sourcesLabel} og {nameOf(targetId)} kjører på samme server ({targetServer}). Da går hver byte fra
+                serveren til Stim og tilbake igjen. Velg heller «Samme server» og «Flytt filene til en annen mappe», så
+                flytter {nameOf(targetId)} filene selv, rett fra disk til disk på serveren. Det går mye raskere.
+              </p>
+              <button
+                type="button"
+                className="btn btn-small"
+                onClick={() => {
+                  setMode('same');
+                  if (removeFromSource && targetCanMove) {
+                    setMoveFiles(true);
+                    if (targetPath.trim()) setNewPath(targetPath.trim());
+                  }
+                }}
+              >
+                Flytt på serveren i stedet
+              </button>
+            </div>
           )}
 
           {copying && targetNotReady &&

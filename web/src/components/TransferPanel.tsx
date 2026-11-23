@@ -13,10 +13,28 @@ interface Props {
 
 const copyShare = (item: TransferItem) => (item.copyTotal ? (item.copyDone ?? 0) / item.copyTotal : 0);
 
-/** How far one item has come, 0..1. With copying, the copy is most of the work. */
-function itemProgress(item: TransferItem, copyFiles: boolean): number {
+/**
+ * How far one item has come, 0..1. Copying between servers is most of the
+ * work; on the same server, the check and moving the files to a new folder
+ * share it.
+ */
+function itemProgress(item: TransferItem, copyFiles: boolean, movesFiles: boolean): number {
   if (['done', 'failed', 'cancelled'].includes(item.state)) return 1;
-  if (!copyFiles) return item.state === 'checking' ? item.progress : 0;
+  if (!copyFiles) {
+    const check = movesFiles ? 0.4 : 1;
+    switch (item.state) {
+      case 'queued':
+      case 'fetching':
+      case 'adding':
+        return 0;
+      case 'checking':
+        return check * item.progress;
+      case 'moving':
+        return check + (1 - check) * copyShare(item);
+      default:
+        return check;
+    }
+  }
   switch (item.state) {
     case 'copying':
       return 0.8 * copyShare(item);
@@ -30,10 +48,10 @@ function itemProgress(item: TransferItem, copyFiles: boolean): number {
   }
 }
 
-/** "kopierer filer 41,2 %, 38 MiB/s, 4 min igjen", or the state alone. */
+/** "kopierer filer 41,2 %, 38 MiB/s, 4 min igjen", or the state alone. Moving files to a new folder is measured the same way. */
 function stateDetail(item: TransferItem): string {
   if (item.state === 'checking') return ` ${percent(item.progress)}`;
-  if (item.state !== 'copying' || !item.copyTotal) return '';
+  if ((item.state !== 'copying' && item.state !== 'moving') || !item.copyTotal) return '';
   const parts = [percent(copyShare(item))];
   const speed = rate(item.copyRate ?? 0);
   if (speed) {
@@ -74,7 +92,8 @@ function JobRow({ job, instances, colorOf, onCancel, onDismiss }: { job: Transfe
   const running = job.finishedAt === 0;
   const current = job.items.find((i) => !['queued', 'done', 'failed', 'cancelled'].includes(i.state));
   const copyFiles = Boolean(job.copyFiles);
-  const progress = job.items.reduce((sum, item) => sum + itemProgress(item, copyFiles), 0) / total;
+  const movesFiles = Boolean(job.newPath);
+  const progress = job.items.reduce((sum, item) => sum + itemProgress(item, copyFiles, movesFiles), 0) / total;
   const notes = job.items.filter((i) => i.state === 'done' && i.note).length;
 
   const verb = job.removeFromSource ? 'Flytter' : 'Kopierer';

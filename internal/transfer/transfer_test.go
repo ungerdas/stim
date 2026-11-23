@@ -47,14 +47,30 @@ type fake struct {
 	checkFor  int // polls a recheck stays in "checking"
 	checking  int
 	removeErr error
-	removed   []string // hashes removed, always without data
-	inst      store.Instance
+	// removeFails makes that many removals fail; with removesAnyway, the
+	// torrent is removed all the same (an answer that timed out).
+	removeFails   int
+	removesAnyway bool
+	removeCalls   int
+	removed       []string // hashes removed, always without data
+	inst          store.Instance
 	// onDisk makes a recheck look for the file on the local disk (which the
 	// test SSH server serves) instead of reporting dataFound.
 	onDisk      bool
 	removedData []string // hashes removed together with their files
 	cross       string   // the hash whose .torrent is fileData2
 	moves       []string // hashes asked to move
+	// moving, when set, makes Move only start a move: the torrent stays in
+	// "moving" until the test calls finishMove.
+	moving chan string
+}
+
+func (f *fake) finishMove(hash, p string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	t := f.torrents[hash]
+	t.SavePath, t.State = p, client.StatePaused
+	f.torrents[hash] = t
 }
 
 func newFake() *fake { return &fake{torrents: map[string]client.Torrent{}, dataFound: 1, checkFor: 2} }
@@ -151,8 +167,16 @@ func (f *fake) Recheck(_ context.Context, hash string) error {
 func (f *fake) RemoveKeepData(_ context.Context, hash string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.removeCalls++
 	if f.removeErr != nil {
 		return f.removeErr
+	}
+	if f.removeFails > 0 {
+		f.removeFails--
+		if f.removesAnyway {
+			delete(f.torrents, hash)
+		}
+		return errors.New("context deadline exceeded")
 	}
 	delete(f.torrents, hash)
 	f.removed = append(f.removed, hash)
@@ -164,6 +188,12 @@ func (f *fake) Move(_ context.Context, hash, p string) error {
 	defer f.mu.Unlock()
 	f.moves = append(f.moves, hash)
 	t := f.torrents[hash]
+	if f.moving != nil {
+		t.State = client.StateMoving
+		f.torrents[hash] = t
+		f.moving <- p
+		return nil
+	}
 	t.SavePath = p
 	f.torrents[hash] = t
 	return nil
@@ -493,5 +523,44 @@ func TestCrossSeedGroupStaysWhenOneFails(t *testing.T) {
 	got, _, _ := dst.Torrent(context.Background(), hash)
 	if got.SavePath != "/data" || len(dst.moves) != 0 {
 		t.Errorf("files must stay for the torrent left in the source: %+v, moves %v", got, dst.moves)
+	}
+}
+
+// A busy source that doesn't answer in time is asked again; one that
+// removed the torrent although its answer was lost counts as done.
+func TestRemovingFromABusySource(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		fails        int
+		anyway       bool
+		wantState    State
+		wantCalls    int
+		wantInSource bool
+	}{
+		{"answers the second time", 1, false, StateDone, 2, false},
+		{"removed it without answering", 1, true, StateDone, 1, false},
+		{"never manages", removeAttempts, false, StateFailed, removeAttempts, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, src, dst, hash := setup(t)
+			src.removeFails, src.removesAnyway = tc.fails, tc.anyway
+			job, err := e.Start(request(hash, true, ""))
+			if err != nil {
+				t.Fatal(err)
+			}
+			it := wait(t, e, job.ID)
+			if it.State != tc.wantState {
+				t.Fatalf("state %s %s: %s", it.State, it.Code, it.Error)
+			}
+			if tc.wantState == StateFailed && it.Code != CodeSourceKept {
+				t.Errorf("code = %s, want %s", it.Code, CodeSourceKept)
+			}
+			if src.removeCalls != tc.wantCalls {
+				t.Errorf("asked %d times, want %d", src.removeCalls, tc.wantCalls)
+			}
+			if src.has(hash) != tc.wantInSource || !dst.has(hash) {
+				t.Errorf("in source %v (want %v), in target %v", src.has(hash), tc.wantInSource, dst.has(hash))
+			}
+		})
 	}
 }
