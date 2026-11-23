@@ -57,6 +57,10 @@ type Item struct {
 	// TargetHash is the torrent's ID in the target client, which can differ
 	// from Hash for hybrid torrents (see client.Torrent.AltHash).
 	TargetHash string `json:"targetHash,omitempty"`
+	// OldPath and OldWhy go with NoteOldRemoved and NoteOldKept: where the
+	// old files are, and why they stay (Old* constants).
+	OldPath string `json:"oldPath,omitempty"`
+	OldWhy  string `json:"oldWhy,omitempty"`
 	// Copy progress when moving between servers, or while the target client
 	// moves the files to a new folder (measured over SSH, see watchMove), in
 	// bytes; CopyStartedAt is Unix milliseconds.
@@ -79,6 +83,11 @@ const (
 	// Why the files were not moved to the new folder on the same server.
 	NoteNotMovedShared    = "not-moved-shared"    // other torrents there use them
 	NoteNotMovedUnchecked = "not-moved-unchecked" // could not check whether others use them
+
+	// The client moving the files kept the copies the new folder already
+	// had and left the old ones (see leftBehind).
+	NoteOldRemoved = "old-files-removed" // Stim removed the old ones
+	NoteOldKept    = "old-files-kept"    // they stay; OldWhy says why
 
 	// Cross-seeds moved together (see groups).
 	NoteGroupPending  = "group-pending"   // waits for the others with the same files
@@ -779,6 +788,7 @@ func (e *Engine) moveFiles(ctx context.Context, job *Job, i int, g *groups, srcI
 	for _, k := range waiting {
 		e.repoint(ctx, job, k, dst, dstClient, job.NewPath)
 	}
+	e.leftBehind(ctx, job, i, srcInst, t.SavePath, layout, job.NewPath)
 	return nil
 }
 

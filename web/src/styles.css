@@ -1848,6 +1848,13 @@ body.is-resizing * {
   color: var(--ink-soft);
 }
 
+.orphan-copy {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+
 .orphan-size {
   font-weight: 600;
   white-space: nowrap;

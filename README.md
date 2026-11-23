@@ -90,6 +90,12 @@ Velg torrenter, trykk **Flytt til …** og velg målklient. Stim flytter én tor
    langt den har kommet med en flytting, så har målklienten SSH, måler Stim hvor mye som har kommet til
    den nye mappen og viser prosent, fart og tid igjen
 
+Har den nye mappen allerede filene (for eksempel fordi samme utgivelse fra en annen tracker ble flyttet dit
+først), beholder Deluge dem og lar de gamle ligge. Har målklienten SSH, fjerner Stim da de gamle filene når
+de er like store som de nye, ikke er de samme filene på disken, ingen torrent i noen klient på serveren er
+lagret der, og ingen symlink peker inn i dem. Ellers sier fremdriftslisten hvor de ligger og hvorfor de ble
+liggende, og «Finn filer uten torrent» (se under) kan ta dem senere.
+
 Finner ikke målklienten alle filene, eller du avbryter før steg 4, fjernes kopien fra målklienten igjen og
 kilden er urørt.
 
@@ -250,8 +256,15 @@ Stim:
 
 - Bare det som ligger rett i disse mappene sammenlignes. En mappe som hører til en torrent, får være i fred i
   sin helhet, også om den har ekstra filer. Mapper inne i en torrents egen mappe ses ikke gjennom.
-- Skjulte filer, ting endret den siste timen, og ting med samme navn som en torrent (uten hensyn til
-  punktum, mellomrom og `.mkv`) vises aldri.
+- Skjulte filer og ting endret den siste timen vises aldri.
+- Ting med samme navn som en torrent (uten hensyn til punktum, mellomrom og `.mkv`) vises bare som en
+  **gammel kopi**: når alle torrentene med det navnet ligger i klienter på denne serveren, og finnes et
+  annet sted der. Det er det en flytting til en ny mappe kan etterlate seg. Stim sammenligner enhet og
+  inode, ikke bare stien, så den samme mappen sett gjennom en symlink eller en bind-montering aldri regnes
+  som en kopi. Hver kopi viser hvilken klient som seeder fra hvor.
+- Ingenting som en symlink på serveren peker inn i, vises. Stim finner symlinkene med `find` over SSH, i
+  hjemmemappen og mappene torrentene lagres i. Tillater ikke serveren kommandoer over SSH (bare SFTP), vises
+  ikke gamle kopier.
 - Hjemmemappen og mapper rett under roten ses ikke gjennom.
 - Svarer ikke alle klientene på serveren, stopper skanningen. Svarer ikke en klient på en annen server, sier
   Stim fra, siden det kan være samme maskin lagt inn under et annet navn.

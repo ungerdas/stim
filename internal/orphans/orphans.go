@@ -6,6 +6,13 @@
 //
 // Only the top level of each folder is compared: a folder that belongs to
 // a torrent is left alone as a whole, even if it holds extra files.
+//
+// Something that has the name of a torrent is normally left alone too, in
+// case a client sees the folder under another path. It is offered as an old
+// copy only when every torrent of that name is on this server and is found
+// elsewhere: what a move to another folder can leave behind when the new
+// folder already had the files. Nothing that a symbolic link on the server
+// points into is offered.
 package orphans
 
 import (
@@ -43,6 +50,14 @@ type Item struct {
 	ModTime int64  `json:"modTime"`
 	// SizeIncomplete is set when the folder was too big to count fully.
 	SizeIncomplete bool `json:"sizeIncomplete,omitempty"`
+	// CopyOf is set for an old copy: where the torrents of that name are.
+	CopyOf []CopyRef `json:"copyOf,omitempty"`
+}
+
+// CopyRef is a torrent that has the files an old copy holds.
+type CopyRef struct {
+	Client string `json:"client"`
+	Path   string `json:"path"`
 }
 
 // Result is one scan of one server.
@@ -59,7 +74,11 @@ type Result struct {
 	Items      []Item   `json:"items"`
 	Total      int64    `json:"total"`
 	Recent     int      `json:"recent"` // leftovers left out for being too new
-	ScannedAt  int64    `json:"scannedAt"`
+	Linked     int      `json:"linked"` // left out because a symbolic link points into them
+	// LinksChecked is false when the server's symbolic links could not be
+	// listed (no shell): then old copies are not offered.
+	LinksChecked bool  `json:"linksChecked"`
+	ScannedAt    int64 `json:"scannedAt"`
 }
 
 // Scan looks for leftovers on the server (see store.Instance.Server).
@@ -78,6 +97,12 @@ func Scan(ctx context.Context, src Source, server string) (Result, error) {
 	if err != nil {
 		return res, fmt.Errorf("SSH to %s: %w", server, err)
 	}
+	links, linkErr := sess.Symlinks(ctx, known.linkDirs(home))
+	res.LinksChecked = linkErr == nil
+	if linkErr != nil {
+		res.Skipped = append(res.Skipped, "symbolic links: "+linkErr.Error()+"; old copies are not offered")
+	}
+	identify := func(paths []string) ([]string, error) { return sess.Identities(ctx, paths) }
 
 	for _, dir := range known.dirs() {
 		if why := known.unsafeDir(dir, home); why != "" {
@@ -95,10 +120,25 @@ func Scan(ctx context.Context, src Source, server string) (Result, error) {
 		res.Dirs = append(res.Dirs, dir)
 		for _, fi := range entries {
 			p := path.Join(dir, fi.Name())
-			if !known.leftover(p, fi.Name()) {
+			var copyOf []CopyRef
+			switch known.leftover(p, fi.Name()) {
+			case keep:
+				continue
+			case maybeCopy:
+				if linkErr != nil {
+					continue
+				}
+				refs, ok := known.copyOf(p, fi.Name(), identify)
+				if !ok {
+					continue
+				}
+				copyOf = refs
+			}
+			if linkErr == nil && remotefiles.LinkedInto(p, links, known.inUse) {
+				res.Linked++
 				continue
 			}
-			it := Item{Path: p, IsDir: fi.IsDir(), Size: fi.Size(), ModTime: fi.ModTime().Unix()}
+			it := Item{Path: p, IsDir: fi.IsDir(), Size: fi.Size(), ModTime: fi.ModTime().Unix(), CopyOf: copyOf}
 			newest := fi.ModTime()
 			if fi.IsDir() {
 				size, n, complete, err := sess.DiskUsage(p, walkLimit)
@@ -166,10 +206,27 @@ type known struct {
 	roots     map[string]bool // each torrent's file or top folder
 	ancestors map[string]bool // every folder above a root or a save folder
 	names     map[string]bool // loose torrent names, as a second check
+	byName    map[string][]nameRef
 }
 
+// nameRef is where a torrent of some name is: its file or top folder ("" if
+// its client gave no usable path), and whether its client is on the server
+// being scanned.
+type nameRef struct {
+	root, client string
+	here         bool
+}
+
+type verdict int
+
+const (
+	keep      verdict = iota
+	leftover          // belongs to no torrent
+	maybeCopy         // has a torrent's name, but isn't where that torrent is
+)
+
 func collect(ctx context.Context, src Source, server string, res *Result) (*known, error) {
-	k := &known{saveDirs: map[string]bool{}, roots: map[string]bool{}, ancestors: map[string]bool{}, names: map[string]bool{}}
+	k := &known{saveDirs: map[string]bool{}, roots: map[string]bool{}, ancestors: map[string]bool{}, names: map[string]bool{}, byName: map[string][]nameRef{}}
 	found := false
 	for _, inst := range src.Instances() {
 		same := server != "" && inst.Server() == server
@@ -178,6 +235,7 @@ func collect(ctx context.Context, src Source, server string, res *Result) (*know
 		if !ok {
 			continue
 		}
+		name := inst.Name
 		list, err := c.Torrents(ctx)
 		if err != nil {
 			if same {
@@ -193,7 +251,7 @@ func collect(ctx context.Context, src Source, server string, res *Result) (*know
 		// never be offered. Only the save folders of this server's clients
 		// are looked through.
 		for _, t := range list {
-			k.add(t, same)
+			k.add(t, same, name)
 		}
 		if !same {
 			continue
@@ -221,9 +279,11 @@ func collect(ctx context.Context, src Source, server string, res *Result) (*know
 
 // add counts a torrent. Only torrents of the server's own clients make their
 // save folder one to look through; every torrent protects its files.
-func (k *known) add(t client.Torrent, scanFolder bool) {
-	k.names[loose(t.Name)] = true
+func (k *known) add(t client.Torrent, scanFolder bool, clientName string) {
+	n := loose(t.Name)
+	k.names[n] = true
 	if t.SavePath == "" || !strings.HasPrefix(t.SavePath, "/") {
+		k.byName[n] = append(k.byName[n], nameRef{client: clientName, here: scanFolder})
 		return
 	}
 	save := path.Clean(t.SavePath)
@@ -236,6 +296,7 @@ func (k *known) add(t client.Torrent, scanFolder bool) {
 		k.saveDirs[save] = true
 	}
 	k.roots[root] = true
+	k.byName[n] = append(k.byName[n], nameRef{root: root, client: clientName, here: scanFolder})
 	// The name under the save folder too, in case the content path and the
 	// name disagree (a renamed top folder).
 	k.roots[path.Join(save, t.Name)] = true
@@ -288,16 +349,69 @@ func (k *known) unsafeDir(dir, home string) string {
 }
 
 // leftover reports whether an entry in a save folder belongs to nothing.
-func (k *known) leftover(p, name string) bool {
+func (k *known) leftover(p, name string) verdict {
 	switch {
 	case strings.HasPrefix(name, "."):
-		return false // hidden: settings and client state, never offered
+		return keep // hidden: settings and client state, never offered
 	case k.roots[p], k.saveDirs[p], k.ancestors[p]:
-		return false
+		return keep
 	case k.names[loose(name)]:
-		return false // looks like a torrent's name: rather keep it
+		return maybeCopy // only if copyOf can vouch for it
 	}
-	return true
+	return leftover
+}
+
+// copyOf vouches for an entry with a torrent's name as an old copy: every
+// torrent of that name must be in a client on this server, have a known
+// place that isn't the entry or inside it, and that place must exist and be
+// another file or folder on disk. Comparing device and inode, not paths,
+// catches the same folder seen through a linked parent or a bind mount,
+// where deleting "the copy" would delete the torrent's files. A client in a
+// container reports paths the server doesn't have, so its torrents can't
+// vouch for anything.
+func (k *known) copyOf(p, name string, identify func([]string) ([]string, error)) ([]CopyRef, bool) {
+	refs := k.byName[loose(name)]
+	if len(refs) == 0 {
+		return nil, false
+	}
+	paths := []string{p}
+	for _, r := range refs {
+		if !r.here || r.root == "" || r.root == p || strings.HasPrefix(r.root, p+"/") {
+			return nil, false
+		}
+		paths = append(paths, r.root)
+	}
+	ids, err := identify(paths)
+	if err != nil || len(ids) != len(paths) || ids[0] == "" {
+		return nil, false
+	}
+	out := make([]CopyRef, 0, len(refs))
+	seen := map[CopyRef]bool{}
+	for i, r := range refs {
+		if ids[i+1] == "" || ids[i+1] == ids[0] {
+			return nil, false
+		}
+		ref := CopyRef{Client: r.client, Path: r.root}
+		if !seen[ref] {
+			seen[ref] = true
+			out = append(out, ref)
+		}
+	}
+	return out, true
+}
+
+// inUse reports whether a path is a torrent's, holds one, or is inside one.
+func (k *known) inUse(p string) bool {
+	return k.roots[p] || k.ancestors[p] || k.saveDirs[p] || k.insideRoot(p)
+}
+
+// linkDirs are the folders to look for symbolic links in.
+func (k *known) linkDirs(home string) []string {
+	dirs := make([]string, 0, len(k.saveDirs))
+	for d := range k.saveDirs {
+		dirs = append(dirs, d)
+	}
+	return remotefiles.LinkDirs(home, dirs)
 }
 
 var videoExt = []string{".mkv", ".mp4", ".m4v", ".avi", ".ts", ".m2ts", ".wmv"}

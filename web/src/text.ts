@@ -84,6 +84,23 @@ const copyProblems: Record<string, string> = {
   'host-key-changed': 'En servers SSH-nøkkel er endret siden sist. Sjekk den under Endre på klienten.',
 };
 
+/** The folder something is in. */
+const parent = (p?: string) => (p ? p.slice(0, p.lastIndexOf('/')) || '/' : 'den gamle mappen');
+
+/** Why Stim did not remove old files a client left behind. */
+function oldKept(item: TransferItem): string {
+  switch (item.oldWhy) {
+    case 'differ':
+      return 'De er ikke fjernet fordi de ikke er like store som de nye.';
+    case 'shared':
+      return `De er ikke fjernet fordi ${item.shared === 1 ? 'en annen torrent' : `${item.shared} andre torrenter`} bruker dem.`;
+    case 'linked':
+      return 'De er ikke fjernet fordi en symlink på serveren peker på dem.';
+    default:
+      return 'Stim fikk ikke sjekket om noe annet bruker dem, så de er ikke fjernet. «Finn filer uten torrent» kan ta dem senere.';
+  }
+}
+
 /** Why a finished move left the files where they were, if it did. */
 export function transferNote(item: TransferItem): string | null {
   switch (item.note) {
@@ -103,6 +120,10 @@ export function transferNote(item: TransferItem): string | null {
       return 'Filene på den gamle serveren er beholdt fordi ikke alle torrentene som bruker dem, ble flyttet.';
     case 'not-moved-unchecked':
       return 'Filene er ikke flyttet til den nye mappen: Stim fikk ikke sjekket om andre torrenter bruker dem. Målklienten seeder fra der de lå.';
+    case 'old-files-removed':
+      return `Den nye mappen hadde allerede filene, så klienten lot de gamle ligge i ${parent(item.oldPath)}. Stim har fjernet dem${item.oldWhy === 'folder-stays' ? ', men mappen står igjen fordi den har filer som ikke hører til torrenten' : ''}.`;
+    case 'old-files-kept':
+      return `Den nye mappen hadde allerede filene, så klienten lot de gamle ligge i ${parent(item.oldPath)}. ${oldKept(item)}`;
     default:
       return null;
   }

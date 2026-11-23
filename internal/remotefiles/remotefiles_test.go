@@ -212,3 +212,130 @@ func TestProbeDirs(t *testing.T) {
 		t.Errorf("err = %v, want a login error", err)
 	}
 }
+
+func TestSymlinks(t *testing.T) {
+	root := t.TempDir()
+	data := filepath.Join(root, "qbit", "Show.S01")
+	links := filepath.Join(root, "cross-seed", "tracker", "Show.S01")
+	for _, d := range []string{data, links} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = os.WriteFile(filepath.Join(data, "e01.mkv"), []byte("x"), 0o644)
+	// An absolute and a relative link into the data, and one with a quote in its name.
+	if err := os.Symlink(filepath.Join(data, "e01.mkv"), filepath.Join(links, "e01.mkv")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../../../qbit/Show.S01/e01.mkv", filepath.Join(links, "it's.mkv")); err != nil {
+		t.Fatal(err)
+	}
+
+	addr, _ := serve(t, nil)
+	host, port := split(t, addr)
+	s, err := Open(context.Background(), Config{Host: host, Port: port, User: "u", Password: "pw"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	got, err := s.Symlinks(context.Background(), []string{filepath.Join(root, "cross-seed"), filepath.Join(root, "missing")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		filepath.Join(links, "e01.mkv"):  filepath.Join(data, "e01.mkv"),
+		filepath.Join(links, "it's.mkv"): filepath.Join(data, "e01.mkv"),
+	}
+	if len(got) != len(want) {
+		t.Fatalf("links = %v, want %v", got, want)
+	}
+	for l, target := range want {
+		if got[l] != target {
+			t.Errorf("%s -> %q, want %q", l, got[l], target)
+		}
+	}
+
+	if !LinkedInto(data, got, nil) {
+		t.Error("the data folder is linked into, but LinkedInto says no")
+	}
+	if LinkedInto(links, got, nil) {
+		t.Error("links inside a folder don't keep it in use")
+	}
+	// A link to a folder above: in use only if the other name is.
+	above := map[string]string{"/srv/alias": filepath.Join(root, "qbit")}
+	if !LinkedInto(data, above, func(a string) bool { return a == "/srv/alias/Show.S01" }) {
+		t.Error("in use through a link to the folder above")
+	}
+	if LinkedInto(data, above, func(string) bool { return false }) {
+		t.Error("a link to the folder above with nothing using the other name")
+	}
+}
+
+func TestSymlinksWithoutShell(t *testing.T) {
+	sshtest.NoShell.Store(true)
+	addr, _ := serve(t, nil)
+	sshtest.NoShell.Store(false)
+	host, port := split(t, addr)
+	s, err := Open(context.Background(), Config{Host: host, Port: port, User: "u", Password: "pw"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err := s.Symlinks(context.Background(), []string{t.TempDir()}); err == nil {
+		t.Fatal("no shell, but no error: silence would read as no links")
+	}
+}
+
+func TestIdentities(t *testing.T) {
+	root := t.TempDir()
+	real := filepath.Join(root, "storage", "Show")
+	if err := os.MkdirAll(real, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(real, "e1.mkv"), []byte("x"), 0o644)
+	_ = os.WriteFile(filepath.Join(root, "other.mkv"), []byte("x"), 0o644)
+	// The same folder under another name, through a linked parent.
+	if err := os.Symlink(filepath.Join(root, "storage"), filepath.Join(root, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	addr, _ := serve(t, nil)
+	host, port := split(t, addr)
+	s, err := Open(context.Background(), Config{Host: host, Port: port, User: "u", Password: "pw"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ids, err := s.Identities(context.Background(), []string{
+		filepath.Join(real, "e1.mkv"),
+		filepath.Join(root, "alias", "Show", "e1.mkv"),
+		filepath.Join(root, "other.mkv"),
+		filepath.Join(root, "missing"),
+		real,
+		filepath.Join(root, "alias", "Show"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ids[0] == "" || ids[0] != ids[1] {
+		t.Errorf("a file and its other name: %q, %q", ids[0], ids[1])
+	}
+	if ids[2] == "" || ids[2] == ids[0] {
+		t.Errorf("another file: %q vs %q", ids[2], ids[0])
+	}
+	if ids[3] != "" {
+		t.Errorf("missing file: %q", ids[3])
+	}
+	if ids[4] == "" || ids[4] != ids[5] {
+		t.Errorf("a folder and its other name: %q, %q", ids[4], ids[5])
+	}
+
+	// Many paths go in batches.
+	many := make([]string, identityBatch*2+3)
+	for i := range many {
+		many[i] = filepath.Join(real, "e1.mkv")
+	}
+	got, err := s.Identities(context.Background(), many)
+	if err != nil || len(got) != len(many) || got[len(got)-1] != ids[0] {
+		t.Errorf("batches: %d answers, err %v", len(got), err)
+	}
+}

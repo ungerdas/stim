@@ -1,4 +1,5 @@
-// Package sshtest runs a throwaway SSH server with SFTP for tests.
+// Package sshtest runs a throwaway SSH server with SFTP for tests. It also
+// runs commands with sh, like a seedbox that gives the account a shell.
 package sshtest
 
 import (
@@ -6,7 +7,9 @@ import (
 	"crypto/rand"
 	"errors"
 	"net"
+	"os/exec"
 	"strconv"
+	"sync/atomic"
 	"testing"
 
 	"github.com/pkg/sftp"
@@ -15,6 +18,10 @@ import (
 
 // Password is the password the server accepts.
 const Password = "pw"
+
+// NoShell makes servers started from now on refuse commands, like an
+// SFTP-only account. Tests that set it must not run in parallel.
+var NoShell atomic.Bool
 
 // Serve starts a server with SFTP rooted at the real file system. It
 // accepts Password and the given public key, and stops when the test ends.
@@ -44,6 +51,7 @@ func Serve(t testing.TB, allowed ssh.PublicKey) (host string, port int, hostKey 
 	}
 	cfg.AddHostKey(signer)
 
+	noShell := NoShell.Load()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -69,15 +77,41 @@ func Serve(t testing.TB, allowed ssh.PublicKey) (host string, port int, hostKey 
 					channel, requests, _ := ch.Accept()
 					go func() {
 						for req := range requests {
-							_ = req.Reply(req.Type == "subsystem" && string(req.Payload[4:]) == "sftp", nil)
+							switch {
+							case req.Type == "subsystem" && string(req.Payload[4:]) == "sftp":
+								_ = req.Reply(true, nil)
+								go func() {
+									server, err := sftp.NewServer(channel)
+									if err == nil {
+										_ = server.Serve()
+									}
+									channel.Close()
+								}()
+							case req.Type == "exec" && !noShell:
+								var msg struct{ Command string }
+								if ssh.Unmarshal(req.Payload, &msg) != nil {
+									_ = req.Reply(false, nil)
+									continue
+								}
+								_ = req.Reply(true, nil)
+								go func() {
+									cmd := exec.Command("sh", "-c", msg.Command)
+									cmd.Stdout, cmd.Stderr = channel, channel.Stderr()
+									status := uint32(0)
+									if err := cmd.Run(); err != nil {
+										status = 1
+										var exit *exec.ExitError
+										if errors.As(err, &exit) {
+											status = uint32(exit.ExitCode())
+										}
+									}
+									_, _ = channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{status}))
+									channel.Close()
+								}()
+							default:
+								_ = req.Reply(false, nil)
+							}
 						}
-					}()
-					go func() {
-						server, err := sftp.NewServer(channel)
-						if err == nil {
-							_ = server.Serve()
-						}
-						channel.Close()
 					}()
 				}
 			}()

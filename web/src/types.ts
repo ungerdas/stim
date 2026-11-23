@@ -199,9 +199,14 @@ export interface TransferItem {
     | 'not-moved-unchecked'
     | 'group-pending'
     | 'not-moved-group'
-    | 'kept-group';
+    | 'kept-group'
+    | 'old-files-removed'
+    | 'old-files-kept';
   noteDetail?: string;
   shared?: number;
+  /** With the old-files notes: where the old files are, and why they stay. */
+  oldPath?: string;
+  oldWhy?: 'differ' | 'shared' | 'linked' | 'unchecked' | 'folder-stays';
 }
 
 export interface TransferJob {
@@ -276,6 +281,8 @@ export interface OrphanItem {
   isDir: boolean;
   modTime: number;
   sizeIncomplete?: boolean;
+  /** For an old copy: the torrents of that name, and where they are now. */
+  copyOf?: { client: string; path: string }[];
 }
 
 export interface OrphanScan {
@@ -288,6 +295,10 @@ export interface OrphanScan {
   items: OrphanItem[];
   total: number;
   recent: number;
+  /** Left out because a symbolic link points into them. */
+  linked: number;
+  /** False when links could not be listed (no shell): then old copies are not looked for. */
+  linksChecked: boolean;
   scannedAt: number;
 }
 

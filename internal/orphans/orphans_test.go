@@ -175,3 +175,112 @@ func TestOtherServersMayBeDown(t *testing.T) {
 		t.Errorf("got %v, unanswered %v", paths(res.Items), res.Unanswered)
 	}
 }
+
+// A move to another folder can leave the old files behind when the new
+// folder already had them. Such a copy is offered only when every torrent of
+// that name is on this server, found elsewhere, and no link points into it.
+func TestOldCopies(t *testing.T) {
+	src, dl := setup(t)
+	storage := filepath.Join(filepath.Dir(dl), "storage")
+	for _, name := range []string{"Moved.S01", "Linked.S01", "Elsewhere.S01", "Partly.S01"} {
+		write(t, filepath.Join(dl, name, "e1.mkv"), 50, true)
+		write(t, filepath.Join(storage, name, "e1.mkv"), 50, true)
+	}
+	age := time.Now().Add(-48 * time.Hour)
+	for _, name := range []string{"Moved.S01", "Linked.S01", "Elsewhere.S01", "Partly.S01"} {
+		_ = os.Chtimes(filepath.Join(dl, name), age, age)
+	}
+	// A cross-seed whose file is a link into the old Linked.S01.
+	linkDir := filepath.Join(dl, "xs", "Linker")
+	if err := os.MkdirAll(linkDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(dl, "Linked.S01", "e1.mkv"), filepath.Join(linkDir, "e1.mkv")); err != nil {
+		t.Fatal(err)
+	}
+	b, a, c := src.clients["b"], src.clients["a"], src.clients["c"]
+	b.list = append(b.list, client.Torrent{Hash: "m", Name: "Moved.S01", SavePath: storage})
+	a.list = append(a.list,
+		client.Torrent{Hash: "l", Name: "Linked.S01", SavePath: storage},
+		client.Torrent{Hash: "x", Name: "Linker", SavePath: filepath.Join(dl, "xs")},
+		client.Torrent{Hash: "p1", Name: "Partly.S01", SavePath: storage},
+		client.Torrent{Hash: "p2", Name: "Partly.S01", SavePath: "/not/on/this/server"},
+	)
+	b.list = append(b.list, client.Torrent{Hash: "e", Name: "Elsewhere.S01", SavePath: storage})
+	c.list = append(c.list, client.Torrent{Hash: "e2", Name: "Elsewhere.S01", SavePath: storage})
+
+	res, err := Scan(context.Background(), src, src.insts[0].Server())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.LinksChecked || res.Linked != 1 {
+		t.Errorf("linksChecked %v, linked %d; want true, 1 (%v)", res.LinksChecked, res.Linked, res.Skipped)
+	}
+	var moved *Item
+	for i, it := range res.Items {
+		switch filepath.Base(it.Path) {
+		case "Moved.S01":
+			moved = &res.Items[i]
+		case "Linked.S01", "Elsewhere.S01", "Partly.S01":
+			t.Errorf("%s offered: %+v", filepath.Base(it.Path), it)
+		}
+	}
+	if moved == nil {
+		t.Fatalf("the old copy of Moved.S01 is not offered: %v", paths(res.Items))
+	}
+	want := []CopyRef{{Client: "Deluge", Path: filepath.Join(storage, "Moved.S01")}}
+	if len(moved.CopyOf) != 1 || moved.CopyOf[0] != want[0] || moved.Size != 50 {
+		t.Errorf("Moved.S01 = %+v, want a 50-byte copy of %v", *moved, want)
+	}
+	// Plain leftovers have no CopyOf.
+	for _, it := range res.Items {
+		if filepath.Base(it.Path) == "Leftover.Old" && it.CopyOf != nil {
+			t.Errorf("Leftover.Old called a copy: %+v", it)
+		}
+	}
+
+	// Deleting goes through the same checks.
+	removed, failed, err := Delete(context.Background(), src, src.insts[0].Server(),
+		[]string{filepath.Join(dl, "Moved.S01"), filepath.Join(dl, "Linked.S01")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(removed) != 1 || removed[0] != filepath.Join(dl, "Moved.S01") || failed[filepath.Join(dl, "Linked.S01")] == "" {
+		t.Errorf("removed %v, failed %v", removed, failed)
+	}
+	if _, err := os.Stat(filepath.Join(storage, "Moved.S01", "e1.mkv")); err != nil {
+		t.Errorf("the copy in use is gone: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dl, "Linked.S01", "e1.mkv")); err != nil {
+		t.Errorf("the linked copy is gone: %v", err)
+	}
+}
+
+// Without a shell, links can't be listed, and no old copy is offered.
+func TestOldCopiesNeedAShell(t *testing.T) {
+	sshtest.NoShell.Store(true)
+	src, dl := setup(t)
+	sshtest.NoShell.Store(false)
+	storage := filepath.Join(filepath.Dir(dl), "storage")
+	write(t, filepath.Join(dl, "Moved.S01", "e1.mkv"), 50, true)
+	write(t, filepath.Join(storage, "Moved.S01", "e1.mkv"), 50, true)
+	age := time.Now().Add(-48 * time.Hour)
+	_ = os.Chtimes(filepath.Join(dl, "Moved.S01"), age, age)
+	src.clients["b"].list = append(src.clients["b"].list, client.Torrent{Hash: "m", Name: "Moved.S01", SavePath: storage})
+
+	res, err := Scan(context.Background(), src, src.insts[0].Server())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.LinksChecked {
+		t.Error("links checked without a shell")
+	}
+	for _, it := range res.Items {
+		if filepath.Base(it.Path) == "Moved.S01" {
+			t.Errorf("old copy offered without checking links: %+v", it)
+		}
+	}
+	if len(res.Items) == 0 {
+		t.Error("plain leftovers should still be offered")
+	}
+}

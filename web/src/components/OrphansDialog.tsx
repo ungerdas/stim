@@ -51,6 +51,7 @@ export function OrphansDialog({ server, onClose, onEditClients }: Props) {
   }, [onClose, phase]);
 
   const items = useMemo(() => scan?.items ?? [], [scan]);
+  const copies = items.filter((i) => i.copyOf && i.copyOf.length > 0).length;
   const pickedSize = items.filter((i) => picked.has(i.path)).reduce((n, i) => n + i.size, 0);
   const allPicked = items.length > 0 && items.every((i) => picked.has(i.path));
   const toggle = (p: string) =>
@@ -71,6 +72,13 @@ export function OrphansDialog({ server, onClose, onEditClients }: Props) {
       setError((e as Error).message);
       setPhase('error');
     }
+  };
+
+  const copiesText = (n: number, of: number) => {
+    const one = 'en gammel kopi av en torrent som nå seedes fra en annen mappe.';
+    const many = 'gamle kopier av torrenter som nå seedes fra en annen mappe.';
+    if (n === of) return n === 1 ? `Det er ${one}` : `Alle er ${many}`;
+    return n === 1 ? `1 av dem er ${one}` : `${n} av dem er ${many}`;
   };
 
   const split = (p: string) => {
@@ -120,9 +128,18 @@ export function OrphansDialog({ server, onClose, onEditClients }: Props) {
                 {items.length === 0
                   ? 'Fant ingenting som ingen torrent bruker.'
                   : `Fant ${plural(items.length, 'fil eller mappe', 'filer og mapper')} som ingen torrent bruker, til sammen ${bytes(scan.total)}.`}
+                {copies > 0 && ` ${copiesText(copies, items.length)}`}
                 {scan.recent > 0 &&
                   ` ${plural(scan.recent, 'ting', 'ting')} endret den siste timen er holdt utenfor, i tilfelle de er på vei inn i en klient.`}
+                {scan.linked > 0 &&
+                  ` ${plural(scan.linked, 'ting', 'ting')} er holdt utenfor fordi en symlink på serveren peker inn i dem.`}
               </p>
+              {!scan.linksChecked && (
+                <p className="hint">
+                  Stim fikk ikke kjørt kommandoer over SSH på serveren, så symlinker er ikke sjekket. Gamle kopier av
+                  torrenter som er flyttet til en annen mappe, vises derfor ikke.
+                </p>
+              )}
               <p className="hint">
                 Torrentene i alle klientene i Stim er regnet med, og mappene til {scan.clients.join(', ')} er sett
                 gjennom. Bruker en klient som ikke er lagt inn i Stim de samme mappene, kan filene dens dukke opp her. Se
@@ -164,6 +181,12 @@ export function OrphansDialog({ server, onClose, onEditClients }: Props) {
                                 {name}
                                 {it.isDir ? '/' : ''}
                               </span>
+                              {it.copyOf && it.copyOf.length > 0 && (
+                                <span className="orphan-copy">
+                                  Gammel kopi:{' '}
+                                  {it.copyOf.map((c) => `${c.client} seeder fra ${split(c.path).dir.replace(/\/$/, "")}`).join('; ')}
+                                </span>
+                              )}
                             </span>
                             <span className="orphan-size">
                               {it.sizeIncomplete ? 'over ' : ''}

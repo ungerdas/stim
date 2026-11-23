@@ -425,6 +425,18 @@ func (s *Session) Free(p string) int64 {
 	}
 }
 
+// Exists reports whether p is there, following links.
+func (s *Session) Exists(p string) (bool, error) {
+	_, err := s.s.sftp.Stat(p)
+	if err == nil {
+		return true, nil
+	}
+	if IsNotExist(err) {
+		return false, nil
+	}
+	return false, err
+}
+
 // Home is the folder the SSH user starts in.
 func (s *Session) Home() (string, error) { return s.s.sftp.Getwd() }
 
