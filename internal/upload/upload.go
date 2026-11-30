@@ -35,7 +35,6 @@ const (
 	CodeNotComplete   = "not-complete"   // not fully downloaded
 	CodeFromNBy       = "from-nby"       // already an NBy torrent
 	CodeNoSSH         = "no-ssh"         // SSH to the client's server not set up and tested
-	CodeNoNFO         = "no-nfo"
 	CodeNoVideo       = "no-video"
 	CodeNoTMDB        = "no-tmdb" // NBy requires it for films and TV
 	CodeMediaInfo     = "mediainfo"
@@ -151,6 +150,22 @@ func (g *gathered) close() {
 	}
 }
 
+// nfoName is the NFO's file name, or "" when the release has none.
+func (g *gathered) nfoName() string {
+	if g.nfoPath == "" {
+		return ""
+	}
+	return path.Base(g.nfoPath)
+}
+
+// noTMDB says why there is no TMDB ID to go by.
+func (g *gathered) noTMDB() string {
+	if g.nfo == nil {
+		return "the release has no NFO"
+	}
+	return "the NFO has no TMDB link"
+}
+
 // gather checks that a torrent can go to NBy and reads its .torrent, NFO
 // and which file the MediaInfo report is made from. The caller closes it.
 func (e *Engine) gather(ctx context.Context, r Ref) (*gathered, error) {
@@ -204,7 +219,8 @@ func (e *Engine) gather(ctx context.Context, r Ref) (*gathered, error) {
 	rels := g.layout.RelPaths()
 	full := func(rel string) string { return onServer(t, g.layout, rel) }
 
-	// The NFO: the one named after the release first, as devine does.
+	// The NFO: the one named after the release first, as devine does. A
+	// release without one goes up without, and the person gives the TMDB ID.
 	var nfos []string
 	for _, rel := range rels {
 		if strings.EqualFold(path.Ext(rel), ".nfo") {
@@ -229,9 +245,6 @@ func (e *Engine) gather(ctx context.Context, r Ref) (*gathered, error) {
 			break
 		}
 	}
-	if g.nfo == nil {
-		return nil, problem(CodeNoNFO, "the release has no NFO")
-	}
 
 	g.videoRel = mainVideo(rels, g.layout.Name)
 	if g.videoRel == "" {
@@ -246,14 +259,22 @@ func (e *Engine) gather(ctx context.Context, r Ref) (*gathered, error) {
 // says where the content is (the top folder may have been renamed) is
 // believed over the save folder joined with the torrent's name.
 func onServer(t client.Torrent, l torrentfile.Layout, rel string) string {
-	if t.ContentPath != "" {
-		if !l.Multi {
-			return t.ContentPath
-		}
-		rest := strings.TrimPrefix(rel, l.Name+"/")
-		return path.Join(t.ContentPath, rest)
+	if t.ContentPath == "" {
+		return path.Join(t.SavePath, rel)
 	}
-	return path.Join(t.SavePath, rel)
+	if !l.Multi {
+		return t.ContentPath
+	}
+	root := t.ContentPath
+	// qBittorrent gives the file itself as the content path when the
+	// torrent holds just one file, even one in a folder.
+	if len(l.Files) == 1 {
+		only := "/" + l.Files[0].Path
+		if strings.HasSuffix(root, only) {
+			root = strings.TrimSuffix(root, only)
+		}
+	}
+	return path.Join(root, strings.TrimPrefix(rel, l.Name+"/"))
 }
 
 var videoExt = map[string]bool{".mkv": true, ".mp4": true, ".m4v": true, ".avi": true, ".ts": true, ".m2ts": true}
@@ -350,11 +371,11 @@ func (e *Engine) Previews(ctx context.Context, refs []Ref) ([]Preview, error) {
 			}
 			defer g.close()
 			p.Source = g.t.Name
-			p.NFO = path.Base(g.nfoPath)
+			p.NFO = g.nfoName()
 			p.Video = path.Base(g.videoRel)
 			p.Description = nby.Describe(g.t.Name, string(g.nfo), 0, 0, false, norTitle)
 			if p.Description.TMDB == 0 {
-				p.Problem, p.Detail = CodeNoTMDB, "the NFO has no TMDB link"
+				p.Problem, p.Detail = CodeNoTMDB, g.noTMDB()
 			}
 			ex, err := api.Find(ctx, p.Description.Name)
 			switch {
@@ -579,7 +600,7 @@ func (e *Engine) one(ctx context.Context, job *Job, i int) error {
 	apply(&d, it.changes)
 	e.update(job, i, func(it *Item) { it.Name = d.Name })
 	if d.TMDB == 0 && (d.CategoryID == nby.CategoryMovie || d.CategoryID == nby.CategoryTV) {
-		return problem(CodeNoTMDB, "no TMDB ID: the NFO has no TMDB link")
+		return problem(CodeNoTMDB, "no TMDB ID: %s", g.noTMDB())
 	}
 
 	torrent, err := g.tf.ForSite("NBy", "Stim", time.Now())
@@ -603,7 +624,7 @@ func (e *Engine) one(ctx context.Context, job *Job, i int) error {
 		Torrent:     torrent,
 		TorrentName: d.Name + ".torrent",
 		NFO:         g.nfo,
-		NFOName:     path.Base(g.nfoPath),
+		NFOName:     g.nfoName(),
 	})
 	if err != nil {
 		return err

@@ -240,8 +240,8 @@ det samme `devine upload` sender.
      leser bare de delene av filen den trenger.
    - lager en ny `.torrent` av den du har, uten å hashe filene på nytt: samme filer og biter, merket
      `source=NBy` og privat, uten den gamle trackeren og kommentaren.
-   - laster opp med NFO-en, MediaInfo, kategori, type, oppløsning, TMDB- og IMDb-ID, sesong og episode,
-     anonymt hvis det er valgt.
+   - laster opp med NFO-en (når det finnes en), MediaInfo, kategori, type, oppløsning, TMDB- og IMDb-ID,
+     sesong og episode, anonymt hvis det er valgt.
    - henter NBy-torrenten med passkeyen din og legger den til i samme klient, på de samme filene og med
      samme kategori eller etikett. Klienten sjekker filene og seeder når de er hele.
 
@@ -251,12 +251,12 @@ Som devine regner Stim ut:
   (`Paa.Tynn.Is.2024…` blir `På.Tynn.Is.2024…`); det kan slås av i innstillingene.
 - **Type:** WEB og WEB-DL blir WEB-DL; Remux, Full Disc og Encode ut fra navnet.
 - **Oppløsning:** fra bredden i MediaInfo, som tåler beskjæring (1920 piksler blir 1080p), ellers høyden.
-- **TMDB og IMDb:** fra lenkene i NFO-en. NBy krever TMDB-ID; mangler lenken, skriver du ID-en (eller
-  lenken) i vinduet.
+- **TMDB og IMDb:** fra lenkene i NFO-en. NBy krever TMDB-ID; mangler lenken eller hele NFO-en, skriver du
+  ID-en (eller lenken) i vinduet.
 - **Sesong og episode:** en sesongpakke får episode 0, COMPLETE og pakker med flere sesonger sesong 0.
 
-Klienten må ha SSH satt opp (som for flytting mellom servere), og utgivelsen må ha en NFO. Stim sender ingen
-beskrivelse, skjermbilder eller tagger, slik devine heller ikke gjør. Avbryter du, blir det som allerede er
+Klienten må ha SSH satt opp (som for flytting mellom servere). En utgivelse uten NFO lastes opp uten. Stim
+sender ingen beskrivelse, skjermbilder eller tagger, slik devine heller ikke gjør. Avbryter du, blir det som allerede er
 lastet opp, seedet likevel.
 
 API-nøkkelen blir på Stim-serveren og sendes aldri til nettleseren. Det gjør heller ikke nedlastingslenken

@@ -165,12 +165,12 @@ export function uploadProblem(code: import('./types').UploadProblem | undefined,
       return 'Er allerede en NBy-torrent.';
     case 'no-ssh':
       return `SSH til serveren til ${client || 'klienten'} er ikke satt opp og testet. Stim trenger det for å lese NFO-en og lage MediaInfo.`;
-    case 'no-nfo':
-      return 'Fant ingen NFO i utgivelsen.';
     case 'no-video':
       return 'Fant ingen videofil å lage MediaInfo av.';
     case 'no-tmdb':
-      return 'NFO-en har ingen TMDB-lenke. NBy krever TMDB-ID for film og TV.';
+      return /no NFO/.test(detail)
+        ? 'Ingen NFO, så den lastes opp uten. NBy krever TMDB-ID for film og TV.'
+        : 'NFO-en har ingen TMDB-lenke. NBy krever TMDB-ID for film og TV.';
     case 'mediainfo':
       return `MediaInfo feilet: ${why}`;
     case 'too-big':

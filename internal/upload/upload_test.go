@@ -287,16 +287,38 @@ func TestCorrections(t *testing.T) {
 	}
 }
 
+// A release without an NFO goes up without one, with the TMDB ID the
+// person gives.
+func TestNoNFO(t *testing.T) {
+	v := setup(t)
+	_ = os.Remove(filepath.Join(v.dir, "qbit", release, release+".nfo"))
+	ref := Ref{InstanceID: "qb", Hash: v.hash}
+	p, _ := v.e.Previews(context.Background(), []Ref{ref})
+	if p[0].Problem != CodeNoTMDB || p[0].NFO != "" || p[0].Detail != "the release has no NFO" || p[0].Description.Name != release {
+		t.Fatalf("preview %+v", p[0])
+	}
+	// Without an ID it stops before NBy.
+	job, _ := v.e.Start(Request{Items: []RequestItem{{Ref: ref}}})
+	if it := wait(t, v.e, job.ID).Items[0]; it.State != StateFailed || it.Code != CodeNoTMDB {
+		t.Fatalf("without TMDB: %+v", it)
+	}
+	tmdb := 331766
+	job, _ = v.e.Start(Request{Items: []RequestItem{{Ref: ref, Changes: Changes{TMDB: &tmdb}}}})
+	if it := wait(t, v.e, job.ID).Items[0]; it.State != StateDone {
+		t.Fatalf("item %+v", it)
+	}
+	v.gotMu.Lock()
+	defer v.gotMu.Unlock()
+	if _, sent := v.got["file:nfo"]; sent || v.got["tmdb"] != "331766" || v.got["imdb"] != "0" || v.got["name"] != release {
+		t.Errorf("sent %v", v.got)
+	}
+}
+
 func TestProblems(t *testing.T) {
 	v := setup(t)
 	ctx := context.Background()
 	ref := []Ref{{InstanceID: "qb", Hash: v.hash}}
 
-	// No NFO in the release.
-	_ = os.Remove(filepath.Join(v.dir, "qbit", release, release+".nfo"))
-	if p, _ := v.e.Previews(ctx, ref); p[0].Problem != CodeNoNFO {
-		t.Errorf("no nfo: %+v", p[0])
-	}
 	// Not fully downloaded.
 	v.c.mu.Lock()
 	tt := v.c.torrents[v.hash]
@@ -318,5 +340,32 @@ func TestProblems(t *testing.T) {
 	v.e.settings = settings{}
 	if _, err := v.e.Previews(ctx, ref); codeOf(err) != CodeNotConfigured {
 		t.Errorf("no key: %v", err)
+	}
+}
+
+func TestOnServer(t *testing.T) {
+	one := torrentfile.Layout{Name: "Rel", Multi: true, Files: []torrentfile.Entry{{Path: "Rel.mkv"}}}
+	two := torrentfile.Layout{Name: "Rel", Multi: true, Files: []torrentfile.Entry{{Path: "Rel.mkv"}, {Path: "Rel.nfo"}}}
+	single := torrentfile.Layout{Name: "Rel.mkv", Files: []torrentfile.Entry{{Path: ""}}}
+	for _, c := range []struct {
+		t    client.Torrent
+		l    torrentfile.Layout
+		rel  string
+		want string
+	}{
+		{client.Torrent{SavePath: "/d"}, two, "Rel/Rel.nfo", "/d/Rel/Rel.nfo"},
+		{client.Torrent{SavePath: "/d", ContentPath: "/d/Rel"}, two, "Rel/Rel.nfo", "/d/Rel/Rel.nfo"},
+		// A renamed top folder.
+		{client.Torrent{SavePath: "/d", ContentPath: "/d/Other"}, two, "Rel/Rel.nfo", "/d/Other/Rel.nfo"},
+		// qBittorrent: one file in a folder, and the content path is the file.
+		{client.Torrent{SavePath: "/d", ContentPath: "/d/Rel/Rel.mkv"}, one, "Rel/Rel.mkv", "/d/Rel/Rel.mkv"},
+		{client.Torrent{SavePath: "/d", ContentPath: "/d/Other/Rel.mkv"}, one, "Rel/Rel.mkv", "/d/Other/Rel.mkv"},
+		// The other clients: the folder.
+		{client.Torrent{SavePath: "/d", ContentPath: "/d/Rel"}, one, "Rel/Rel.mkv", "/d/Rel/Rel.mkv"},
+		{client.Torrent{SavePath: "/d", ContentPath: "/d/Rel.mkv"}, single, "Rel.mkv", "/d/Rel.mkv"},
+	} {
+		if got := onServer(c.t, c.l, c.rel); got != c.want {
+			t.Errorf("onServer(%+v, %s) = %s, want %s", c.t, c.rel, got, c.want)
+		}
 	}
 }

@@ -168,13 +168,13 @@ export function UploadDialog({ torrents, settings, onClose, onOpenSettings, onSt
                         <p className="upload-meta">
                           {summary(p)}
                           {p.description.tmdb > 0 && ` · TMDB ${p.description.tmdb}`}
-                          {p.nfo && ` · ${p.nfo}`}
+                          {p.nfo ? ` · ${p.nfo}` : ' · uten NFO'}
                           {p.client && ` · fra ${p.client}`}
                         </p>
                       )}
                       {p.problem === 'no-tmdb' && (
                         <label className="upload-tmdb">
-                          <span>{uploadProblem(p.problem)} TMDB-ID:</span>
+                          <span>{uploadProblem(p.problem, p.detail)} TMDB-ID:</span>
                           <input
                             type="text"
                             inputMode="numeric"
@@ -204,7 +204,8 @@ export function UploadDialog({ torrents, settings, onClose, onOpenSettings, onSt
 
           {configured && (
             <p className="hint">
-              Stim lager MediaInfo av videofilen (første episode i en sesongpakke) og sender med NFO-en, slik devine gjør.
+              Stim lager MediaInfo av videofilen (første episode i en sesongpakke) og sender med NFO-en når det finnes
+              en, slik devine gjør.
               Opplastingen er {settings?.anonymous ? 'anonym' : 'med brukernavnet ditt'}. Etterpå legges NBy-torrenten
               til i samme klient, på de samme filene, og seeder når klienten har sjekket dem.
             </p>
