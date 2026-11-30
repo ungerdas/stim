@@ -26,6 +26,20 @@ func (f *fakeFS) Stat(p string) (bool, error) {
 
 func (f *fakeFS) Home() (string, error) { return f.home, nil }
 
+func (f *fakeFS) Dirs(dir string) ([]string, error) {
+	seen := map[string]bool{}
+	var out []string
+	for p := range f.paths {
+		for d := p; d != "/" && d != "."; d = filepath.Dir(d) {
+			if filepath.Dir(d) == dir && !seen[d] && (d != p || f.paths[p]) {
+				seen[d] = true
+				out = append(out, filepath.Base(d))
+			}
+		}
+	}
+	return out, nil
+}
+
 func (f *fakeFS) FindNamed(_ context.Context, dir, name string, _, _ int) ([]string, error) {
 	f.finds++
 	var out []string
@@ -83,15 +97,47 @@ func TestLocate(t *testing.T) {
 		t.Errorf("find: %q", got)
 	}
 
+	// Nordicbox: qBittorrent's /nordicbox is /files over SFTP, whether SFTP
+	// starts at the top or in a home folder elsewhere.
+	for _, home := range []string{"/", "/home/tone"} {
+		e := New(nil, nil, nil, "")
+		fs = &fakeFS{home: home, paths: map[string]bool{
+			"/files/devineupload/Over.S01":  true,
+			"/files/devineupload/Other.S02": true,
+			"/home/tone/.cache/x":           true,
+			"/proc/devineupload/Over.S01":   true, // never looked in
+		}}
+		if got := e.locate(ctx, fs, "nb", "/nordicbox/devineupload/Over.S01", true); got != "/files/devineupload/Over.S01" {
+			t.Errorf("nordicbox (home %s): %q", home, got)
+		}
+		if m := e.paths["nb"]; m != (pathMap{client: "/nordicbox", ssh: "/files"}) {
+			t.Errorf("nordicbox map: %+v", m)
+		}
+		if got := e.locate(ctx, fs, "nb", "/nordicbox/devineupload/Other.S02", true); got != "/files/devineupload/Other.S02" || fs.finds != 0 {
+			t.Errorf("nordicbox, second: %q, %d searches", got, fs.finds)
+		}
+	}
+
+	// SFTP starts at the top, and the folders are deeper than the client's:
+	// searched for in the top folders, not in system ones.
+	fs = &fakeFS{home: "/", paths: map[string]bool{
+		"/files/torrents/complete/Rel": true,
+		"/usr/complete/Rel":            true,
+	}}
+	if got := e.locate(ctx, fs, "deep", "/downloads/complete/Rel", true); got != "/files/torrents/complete/Rel" {
+		t.Errorf("deep: %q", got)
+	}
+
 	// Nowhere.
 	fs = &fakeFS{home: "/home/tone", paths: map[string]bool{}}
 	if got := e.locate(ctx, fs, "none", "/data/Rel", true); got != "" {
 		t.Errorf("nowhere: %q", got)
 	}
-	// Never a search from the top of a whole server.
-	fs = &fakeFS{home: "/", paths: map[string]bool{}}
+	// Never a search from the top of a whole server, nor in its system
+	// folders.
+	fs = &fakeFS{home: "/", paths: map[string]bool{"/usr/x": true, "/var/x": true}}
 	if e.locate(ctx, fs, "none", "/data/Rel", true); fs.finds != 0 {
-		t.Error("searched from /")
+		t.Errorf("searched %d times", fs.finds)
 	}
 }
 
