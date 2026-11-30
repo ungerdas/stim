@@ -36,7 +36,8 @@ const (
 	CodeFromNBy       = "from-nby"       // already an NBy torrent
 	CodeNoSSH         = "no-ssh"         // SSH to the client's server not set up and tested
 	CodeNoVideo       = "no-video"
-	CodeNoTMDB        = "no-tmdb" // NBy requires it for films and TV
+	CodeNotFound      = "not-found" // the files aren't where the client says, over SSH
+	CodeNoTMDB        = "no-tmdb"   // NBy requires it for films and TV
 	CodeMediaInfo     = "mediainfo"
 	CodeTooBig        = "too-big"              // NBy takes .torrent files up to 1 MiB
 	CodeRefused       = "refused"              // NBy turned the upload down
@@ -101,11 +102,13 @@ type Engine struct {
 	mu      sync.Mutex
 	jobs    []*Job
 	cancels map[string]context.CancelFunc
+	paths   map[string]pathMap // per client, when it sees the disk differently from SSH
 }
 
 // New makes an engine.
 func New(c Clients, t Torrents, s Settings, base string) *Engine {
-	return &Engine{clients: c, torrents: t, settings: s, base: base, cancels: map[string]context.CancelFunc{}}
+	return &Engine{clients: c, torrents: t, settings: s, base: base,
+		cancels: map[string]context.CancelFunc{}, paths: map[string]pathMap{}}
 }
 
 func (e *Engine) nby() (*nby.Client, error) {
@@ -216,8 +219,15 @@ func (e *Engine) gather(ctx context.Context, r Ref) (*gathered, error) {
 		}
 	}()
 
+	// Where the files are over SSH: where the client says, or where Stim
+	// finds them when the client sees the disk another way.
+	root := contentRoot(t, g.layout)
+	sshRoot := e.locate(ctx, sessionFS{g.sess}, r.InstanceID, root, g.layout.Multi)
+	if sshRoot == "" {
+		return nil, problem(CodeNotFound, "the files are not at %s over SSH, nor anywhere Stim looked", root)
+	}
 	rels := g.layout.RelPaths()
-	full := func(rel string) string { return onServer(t, g.layout, rel) }
+	full := func(rel string) string { return underRoot(sshRoot, g.layout, rel) }
 
 	// The NFO: the one named after the release first, as devine does. A
 	// release without one goes up without, and the person gives the TMDB ID.
@@ -246,62 +256,61 @@ func (e *Engine) gather(ctx context.Context, r Ref) (*gathered, error) {
 		}
 	}
 
-	g.videoRel = mainVideo(rels, g.layout.Name)
-	if g.videoRel == "" {
+	// The first video that is there: a file left out of the download isn't.
+	vids := videos(rels, g.layout.Name)
+	if len(vids) == 0 {
 		return nil, problem(CodeNoVideo, "the release has no video file")
+	}
+	for _, v := range vids {
+		if isDir, err := (sessionFS{g.sess}).Stat(full(v)); err == nil && !isDir {
+			g.videoRel = v
+			break
+		}
+	}
+	if g.videoRel == "" {
+		return nil, problem(CodeNotFound, "none of the video files are at %s over SSH", path.Dir(full(vids[0])))
 	}
 	g.video = full(g.videoRel)
 	ok = true
 	return g, nil
 }
 
-// onServer is where a file of the torrent is on its server. A client that
-// says where the content is (the top folder may have been renamed) is
-// believed over the save folder joined with the torrent's name.
-func onServer(t client.Torrent, l torrentfile.Layout, rel string) string {
-	if t.ContentPath == "" {
-		return path.Join(t.SavePath, rel)
-	}
-	if !l.Multi {
-		return t.ContentPath
-	}
-	root := t.ContentPath
-	// qBittorrent gives the file itself as the content path when the
-	// torrent holds just one file, even one in a folder.
-	if len(l.Files) == 1 {
-		only := "/" + l.Files[0].Path
-		if strings.HasSuffix(root, only) {
-			root = strings.TrimSuffix(root, only)
-		}
-	}
-	return path.Join(root, strings.TrimPrefix(rel, l.Name+"/"))
-}
-
 var videoExt = map[string]bool{".mkv": true, ".mp4": true, ".m4v": true, ".avi": true, ".ts": true, ".m2ts": true}
 var resToken = regexp.MustCompile(`\.(\d{3,4}[pi])\.`)
 
-// mainVideo picks the file MediaInfo is made from, as devine does: the
-// first video (sorted) with the same resolution as the release, since a
-// season pack may hold an episode that only came in a lower one.
-func mainVideo(rels []string, name string) string {
-	var videos []string
+// videos lists the files MediaInfo can be made from, best first, as devine
+// picks: sorted, those with the same resolution as the release before the
+// rest, since a season pack may hold an episode that only came in a lower
+// one. Samples don't count.
+func videos(rels []string, name string) []string {
+	var all []string
 	for _, rel := range rels {
 		if videoExt[strings.ToLower(path.Ext(rel))] && !strings.Contains(strings.ToLower(rel), "sample") {
-			videos = append(videos, rel)
+			all = append(all, rel)
 		}
 	}
-	sort.Strings(videos)
-	if len(videos) == 0 {
-		return ""
+	sort.Strings(all)
+	m := resToken.FindStringSubmatch(name + ".")
+	if m == nil {
+		return all
 	}
-	if m := resToken.FindStringSubmatch(name + "."); m != nil {
-		for _, v := range videos {
-			if strings.Contains(path.Base(v), "."+m[1]+".") {
-				return v
-			}
+	var same, other []string
+	for _, v := range all {
+		if strings.Contains(path.Base(v), "."+m[1]+".") {
+			same = append(same, v)
+		} else {
+			other = append(other, v)
 		}
 	}
-	return videos[0]
+	return append(same, other...)
+}
+
+// mainVideo is the first of videos, or "".
+func mainVideo(rels []string, name string) string {
+	if v := videos(rels, name); len(v) > 0 {
+		return v[0]
+	}
+	return ""
 }
 
 func readSmall(s *remotefiles.Session, p string, limit int64) ([]byte, error) {
@@ -585,7 +594,7 @@ func (e *Engine) one(ctx context.Context, job *Job, i int) error {
 	state(StateMediaInfo)
 	f, size, err := g.sess.OpenAt(g.video)
 	if err != nil {
-		return problem(CodeMediaInfo, "opening %s: %v", path.Base(g.video), err)
+		return problem(CodeMediaInfo, "opening %s: %v", g.video, err)
 	}
 	report, err := mediainfo.Report(ctx, f, size, path.Base(g.video))
 	f.Close()

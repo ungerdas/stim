@@ -9,7 +9,9 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/ungerdas/stim/internal/sshtest"
@@ -337,5 +339,37 @@ func TestIdentities(t *testing.T) {
 	got, err := s.Identities(context.Background(), many)
 	if err != nil || len(got) != len(many) || got[len(got)-1] != ids[0] {
 		t.Errorf("batches: %d answers, err %v", len(got), err)
+	}
+}
+
+func TestFindNamed(t *testing.T) {
+	root := t.TempDir()
+	for _, d := range []string{"a/b/Show [2024]", "c/Show [2024]", "c/Show X"} {
+		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	addr, _ := serve(t, nil)
+	host, port := split(t, addr)
+	s, err := Open(context.Background(), Config{Host: host, Port: port, User: "u", Password: "pw"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	// Brackets are matched as they are, not as a pattern.
+	got, err := s.FindNamed(context.Background(), root, "Show [2024]", 4, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sort.Strings(got)
+	want := []string{filepath.Join(root, "a/b/Show [2024]"), filepath.Join(root, "c/Show [2024]")}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("got %q", got)
+	}
+	if got, _ := s.FindNamed(context.Background(), root, "Show [2024]", 2, 10); len(got) != 1 {
+		t.Errorf("depth 2: %q", got)
+	}
+	if got, _ := s.FindNamed(context.Background(), root, "Show [2024]", 4, 1); len(got) != 1 {
+		t.Errorf("limit 1: %q", got)
 	}
 }

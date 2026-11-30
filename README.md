@@ -256,7 +256,12 @@ Som devine regner Stim ut:
 - **Sesong og episode:** en sesongpakke får episode 0, COMPLETE og pakker med flere sesonger sesong 0.
 
 Klienten må ha SSH satt opp (som for flytting mellom servere). En utgivelse uten NFO lastes opp uten. Stim
-sender ingen beskrivelse, skjermbilder eller tagger, slik devine heller ikke gjør. Avbryter du, blir det som allerede er
+sender ingen beskrivelse, skjermbilder eller tagger, slik devine heller ikke gjør.
+
+Ser klienten filene under en annen sti enn SSH-brukeren gjør (en klient i Docker som har nedlastingene i
+`/data`, mens de over SSH ligger i `/home/bruker/data`, eller en SFTP-innlogging som er låst til
+hjemmemappen), leter Stim dem opp i hjemmemappen og husker hvordan stiene henger sammen. Finner den dem ikke,
+står stien klienten oppgir i vinduet. Avbryter du, blir det som allerede er
 lastet opp, seedet likevel.
 
 API-nøkkelen blir på Stim-serveren og sendes aldri til nettleseren. Det gjør heller ikke nedlastingslenken

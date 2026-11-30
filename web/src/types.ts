@@ -369,6 +369,7 @@ export type UploadProblem =
   | 'from-nby'
   | 'no-ssh'
   | 'no-video'
+  | 'not-found'
   | 'no-tmdb'
   | 'mediainfo'
   | 'too-big'

@@ -167,6 +167,12 @@ export function uploadProblem(code: import('./types').UploadProblem | undefined,
       return `SSH til serveren til ${client || 'klienten'} er ikke satt opp og testet. Stim trenger det for å lese NFO-en og lage MediaInfo.`;
     case 'no-video':
       return 'Fant ingen videofil å lage MediaInfo av.';
+    case 'not-found': {
+      const dir = /^none of the video files are at (.+) over SSH/.exec(detail)?.[1];
+      if (dir) return `Ingen av videofilene ligger i ${dir} over SSH. Er episodene valgt bort i klienten?`;
+      const at = /not at (.+) over SSH/.exec(detail)?.[1];
+      return `Fant ikke filene over SSH. ${client || 'Klienten'} sier de ligger i ${at ?? 'en mappe'}, men der er de ikke, og Stim fant dem ikke andre steder i hjemmemappen heller.`;
+    }
     case 'no-tmdb':
       return /no NFO/.test(detail)
         ? 'Ingen NFO, så den lastes opp uten. NBy krever TMDB-ID for film og TV.'
