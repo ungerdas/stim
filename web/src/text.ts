@@ -143,7 +143,7 @@ export const uploadStateLabel: Record<import('./types').UploadState, string> = {
   mediainfo: 'Lager MediaInfo',
   uploading: 'Laster opp',
   fetching: 'Henter torrenten',
-  checking: 'Sjekker filene',
+  checking: 'Legger til i klienten',
   done: 'Seeder',
   failed: 'Feilet',
   cancelled: 'Avbrutt',

@@ -259,6 +259,10 @@ func TestUpload(t *testing.T) {
 	if !strings.Contains(string(s.data), "PASSKEY") || s.opts.SavePath != filepath.Join(v.dir, "qbit") || s.opts.Label != "tv" {
 		t.Errorf("seeded %s with %+v", s.data, s.opts)
 	}
+	// Every file is there in full: no need to hash them again.
+	if !s.opts.SkipCheck {
+		t.Error("the client was asked to check files known to be complete")
+	}
 }
 
 func TestUploadRefused(t *testing.T) {
@@ -311,6 +315,10 @@ func TestNoNFO(t *testing.T) {
 	defer v.gotMu.Unlock()
 	if _, sent := v.got["file:nfo"]; sent || v.got["tmdb"] != "331766" || v.got["imdb"] != "0" || v.got["name"] != release {
 		t.Errorf("sent %v", v.got)
+	}
+	// A file of the torrent is missing: the client checks.
+	if v.torrents.seeded[0].opts.SkipCheck {
+		t.Error("skipped the check with a file missing")
 	}
 }
 
@@ -367,5 +375,36 @@ func TestOnServer(t *testing.T) {
 		if got := onServer(c.t, c.l, c.rel); got != c.want {
 			t.Errorf("onServer(%+v, %s) = %s, want %s", c.t, c.rel, got, c.want)
 		}
+	}
+}
+
+// The hash check is only skipped when every file is there in full, in the
+// folder the new torrent will use.
+func TestSkipCheckOnlyWhenComplete(t *testing.T) {
+	run := func(v *env) client.AddOptions {
+		t.Helper()
+		job, _ := v.e.Start(Request{Items: []RequestItem{{Ref: Ref{InstanceID: "qb", Hash: v.hash}}}})
+		if it := wait(t, v.e, job.ID).Items[0]; it.State != StateDone {
+			t.Fatalf("item %+v", it)
+		}
+		return v.torrents.seeded[len(v.torrents.seeded)-1].opts
+	}
+	// A file shorter than in the torrent.
+	v := setup(t)
+	_ = os.WriteFile(filepath.Join(v.dir, "qbit", release, release+".nfo"), []byte(nfoText[:10]+nfoText[20:]), 0o644)
+	if run(v).SkipCheck {
+		t.Error("skipped with a file of the wrong size")
+	}
+	// The client keeps the files in a renamed folder: the new torrent would
+	// look under the torrent's own name.
+	v = setup(t)
+	_ = os.Rename(filepath.Join(v.dir, "qbit", release), filepath.Join(v.dir, "qbit", "Renamed"))
+	v.c.mu.Lock()
+	tt := v.c.torrents[v.hash]
+	tt.ContentPath = filepath.Join(v.dir, "qbit", "Renamed")
+	v.c.torrents[v.hash] = tt
+	v.c.mu.Unlock()
+	if run(v).SkipCheck {
+		t.Error("skipped with the files in a renamed folder")
 	}
 }

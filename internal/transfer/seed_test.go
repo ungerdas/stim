@@ -49,3 +49,40 @@ func TestSeedExisting(t *testing.T) {
 		t.Errorf("an incomplete torrent was started: %+v", t2)
 	}
 }
+
+// With SkipCheck a client that can skip the hash check starts the torrent
+// at once; one that can't checks as usual.
+func TestSeedExistingSkipCheck(t *testing.T) {
+	ctx := context.Background()
+	for _, canSkip := range []bool{true, false} {
+		e, _, dst, hash := setup(t)
+		dst.canSkip = canSkip
+		data, _ := e.TorrentFile(ctx, "src", hash)
+		tf, _ := torrentfile.Parse(data)
+		copyFor, _ := tf.ForSite("NBy", "Stim", time.Now())
+		var last float64
+		got, err := e.SeedExisting(ctx, "dst", copyFor, client.AddOptions{SavePath: "/data", SkipCheck: true}, func(p float64) { last = p })
+		if err != nil {
+			t.Fatalf("canSkip %v: %v", canSkip, err)
+		}
+		added, _, _ := dst.Torrent(ctx, got)
+		dst.mu.Lock()
+		rechecks := dst.rechecks
+		dst.mu.Unlock()
+		if added.State != client.StateSeeding || last != 1 {
+			t.Errorf("canSkip %v: %+v, progress %v", canSkip, added, last)
+		}
+		if want := map[bool]int{true: 0, false: 1}[canSkip]; rechecks != want {
+			t.Errorf("canSkip %v: %d checks, want %d", canSkip, rechecks, want)
+		}
+		// Without SkipCheck, never added as complete.
+		if !canSkip {
+			continue
+		}
+		e2, _, dst2, _ := setup(t)
+		dst2.canSkip = true
+		if _, err := e2.SeedExisting(ctx, "dst", copyFor, client.AddOptions{SavePath: "/data"}, func(float64) {}); err != nil || dst2.seededAsIs || dst2.rechecks != 1 {
+			t.Errorf("without SkipCheck: err %v, as is %v, %d checks", err, dst2.seededAsIs, dst2.rechecks)
+		}
+	}
+}

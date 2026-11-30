@@ -207,7 +207,7 @@ export function UploadDialog({ torrents, settings, onClose, onOpenSettings, onSt
               Stim lager MediaInfo av videofilen (første episode i en sesongpakke) og sender med NFO-en når det finnes
               en, slik devine gjør.
               Opplastingen er {settings?.anonymous ? 'anonym' : 'med brukernavnet ditt'}. Etterpå legges NBy-torrenten
-              til i samme klient, på de samme filene, og seeder når klienten har sjekket dem.
+              til i samme klient, på de samme filene, og seeder med en gang uten å sjekke dem på nytt.
             </p>
           )}
           {error && <p className="status-bad">{error}</p>}

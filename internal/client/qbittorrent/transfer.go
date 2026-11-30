@@ -71,6 +71,17 @@ func (c *Client) ExportTorrent(ctx context.Context, hash string) ([]byte, error)
 // torrent management and the separate incomplete-downloads folder switched
 // off so qBittorrent neither looks for nor puts the data anywhere else.
 func (c *Client) AddStopped(ctx context.Context, torrentFile []byte, opts client.AddOptions) error {
+	return c.add(ctx, torrentFile, opts, false)
+}
+
+// AddSeeding implements client.SeedAdder: qBittorrent's "skip hash check".
+// It applies only to a torrent added started; one added stopped shows as
+// not downloaded until it is started.
+func (c *Client) AddSeeding(ctx context.Context, torrentFile []byte, opts client.AddOptions) error {
+	return c.add(ctx, torrentFile, opts, true)
+}
+
+func (c *Client) add(ctx context.Context, torrentFile []byte, opts client.AddOptions, seeding bool) error {
 	var buf bytes.Buffer
 	w := multipart.NewWriter(&buf)
 	fields := map[string]string{
@@ -82,6 +93,9 @@ func (c *Client) AddStopped(ctx context.Context, torrentFile []byte, opts client
 		"useDownloadPath": "false",
 		"contentLayout":   "Original",
 		"root_folder":     "true", // pre-4.3.2 name for the same thing
+	}
+	if seeding {
+		fields["stopped"], fields["paused"], fields["skip_checking"] = "false", "false", "true"
 	}
 	if opts.Label != "" {
 		fields["category"] = opts.Label

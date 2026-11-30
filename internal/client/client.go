@@ -158,6 +158,19 @@ type AddOptions struct {
 	SavePath string   // where the data already is, as the client sees the path
 	Label    string   // category/label; empty for none
 	Tags     []string // ignored by clients without tags
+	// SkipCheck says the files are known to be complete, for adding through
+	// SeedAdder; AddStopped ignores it.
+	SkipCheck bool
+}
+
+// SeedAdder is implemented by adapters whose client can take a torrent's
+// files as complete without hashing them (qBittorrent's "skip hash check",
+// Deluge's seed mode).
+type SeedAdder interface {
+	// AddSeeding adds a .torrent whose files are known to be complete where
+	// opts.SavePath says, and starts it without checking them. Like
+	// AddStopped, it keeps the original file layout and never moves the data.
+	AddSeeding(ctx context.Context, torrentFile []byte, opts AddOptions) error
 }
 
 // Transferer is implemented by adapters whose torrents can be moved to and

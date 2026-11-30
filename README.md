@@ -243,7 +243,10 @@ det samme `devine upload` sender.
    - laster opp med NFO-en (når det finnes en), MediaInfo, kategori, type, oppløsning, TMDB- og IMDb-ID,
      sesong og episode, anonymt hvis det er valgt.
    - henter NBy-torrenten med passkeyen din og legger den til i samme klient, på de samme filene og med
-     samme kategori eller etikett. Klienten sjekker filene og seeder når de er hele.
+     samme kategori eller etikett. Ligger alle filene der med riktig størrelse, seeder den med en gang uten at
+     klienten sjekker dem på nytt (qBittorrents «skip hash check», Deluges seed mode); torrenten du har,
+     har jo sjekket dem. Ellers, og i Transmission og rTorrent, sjekker klienten filene først og seeder når de
+     er hele.
 
 Som devine regner Stim ut:
 

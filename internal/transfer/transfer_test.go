@@ -63,6 +63,11 @@ type fake struct {
 	// moving, when set, makes Move only start a move: the torrent stays in
 	// "moving" until the test calls finishMove.
 	moving chan string
+	// canSkip makes AddSeeding take the files as complete, as qBittorrent
+	// does.
+	canSkip    bool
+	seededAsIs bool
+	rechecks   int
 }
 
 func (f *fake) finishMove(hash, p string) {
@@ -154,6 +159,25 @@ func (f *fake) AddStopped(_ context.Context, data []byte, opts client.AddOptions
 	return nil
 }
 
+// AddSeeding takes the files as complete when canSkip is set; otherwise it
+// behaves like a client that adds the torrent but doesn't take them so.
+func (f *fake) AddSeeding(_ context.Context, data []byte, opts client.AddOptions) error {
+	tf, err := torrentfile.Parse(data)
+	if err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	h := tf.InfoHashes()[f.idIndex]
+	t := client.Torrent{Hash: h, Name: "a.mkv", State: client.StateDownloading, SavePath: opts.SavePath, Label: opts.Label}
+	if f.canSkip {
+		t.State, t.Progress = client.StateSeeding, 1
+	}
+	f.seededAsIs = f.canSkip
+	f.torrents[h] = t
+	return nil
+}
+
 func (f *fake) Recheck(_ context.Context, hash string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -161,6 +185,7 @@ func (f *fake) Recheck(_ context.Context, hash string) error {
 	t.State, t.Progress = client.StateChecking, 0
 	f.torrents[hash] = t
 	f.checking = f.checkFor
+	f.rechecks++
 	return nil
 }
 

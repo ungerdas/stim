@@ -62,10 +62,22 @@ func (c *Client) Trackers(ctx context.Context, hash string) ([]string, error) {
 // switched off for it, so a Deluge that normally moves finished downloads
 // leaves this data where it is.
 func (c *Client) AddStopped(ctx context.Context, torrentFile []byte, opts client.AddOptions) error {
+	return c.add(ctx, torrentFile, opts, false)
+}
+
+// AddSeeding implements client.SeedAdder with Deluge's seed mode.
+func (c *Client) AddSeeding(ctx context.Context, torrentFile []byte, opts client.AddOptions) error {
+	return c.add(ctx, torrentFile, opts, true)
+}
+
+func (c *Client) add(ctx context.Context, torrentFile []byte, opts client.AddOptions, seeding bool) error {
 	options := map[string]any{
 		"download_location": opts.SavePath,
-		"add_paused":        true,
+		"add_paused":        !seeding,
 		"move_completed":    false,
+	}
+	if seeding {
+		options["seed_mode"] = true
 	}
 	res, err := c.call(ctx, "core.add_torrent_file", "stim.torrent",
 		base64.StdEncoding.EncodeToString(torrentFile), options)

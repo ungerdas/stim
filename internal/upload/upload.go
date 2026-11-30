@@ -141,6 +141,7 @@ type gathered struct {
 	tf       *torrentfile.File
 	layout   torrentfile.Layout
 	sess     *remotefiles.Session
+	sshRoot  string // the top folder (or file) over SSH
 	nfoPath  string
 	nfo      []byte
 	videoRel string
@@ -151,6 +152,25 @@ func (g *gathered) close() {
 	if g.sess != nil {
 		g.sess.Close()
 	}
+}
+
+// complete reports whether every file of the torrent is there over SSH
+// with its full size, where the new torrent will look for it. The torrent
+// it was made from has checked them, so the client need not hash them
+// again.
+func (g *gathered) complete() bool {
+	// The new torrent goes in the client's save folder under its own name;
+	// files that lie elsewhere (a renamed folder) are left to the check.
+	if contentRoot(g.t, g.layout) != path.Join(g.t.SavePath, g.layout.Name) {
+		return false
+	}
+	for i, rel := range g.layout.RelPaths() {
+		fi, err := g.sess.Stat(underRoot(g.sshRoot, g.layout, rel))
+		if err != nil || !fi.Mode().IsRegular() || fi.Size() != g.layout.Files[i].Length {
+			return false
+		}
+	}
+	return true
 }
 
 // nfoName is the NFO's file name, or "" when the release has none.
@@ -223,6 +243,7 @@ func (e *Engine) gather(ctx context.Context, r Ref) (*gathered, error) {
 	// finds them when the client sees the disk another way.
 	root := contentRoot(t, g.layout)
 	sshRoot := e.locate(ctx, sessionFS{g.sess}, r.InstanceID, root, g.layout.Multi)
+	g.sshRoot = sshRoot
 	if sshRoot == "" {
 		return nil, problem(CodeNotFound, "the files are not at %s over SSH, nor anywhere Stim looked", root)
 	}
@@ -647,7 +668,7 @@ func (e *Engine) one(ctx context.Context, job *Job, i int) error {
 	}
 	state(StateChecking)
 	hash, err := e.torrents.SeedExisting(steady, it.InstanceID, data,
-		client.AddOptions{SavePath: g.t.SavePath, Label: g.t.Label},
+		client.AddOptions{SavePath: g.t.SavePath, Label: g.t.Label, SkipCheck: g.complete()},
 		func(p float64) { e.update(job, i, func(it *Item) { it.Progress = p }) })
 	if hash != "" {
 		e.update(job, i, func(it *Item) { it.NewHash = hash })

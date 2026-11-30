@@ -72,8 +72,10 @@ function UploadRow({ job, onCancel, onDismiss }: { job: UploadJob } & Omit<Props
           {running && current && !job.cancelling && (
             <span className="transfer-current">
               {' '}
-              ({uploadStateLabel[current.state].toLowerCase()}
-              {current.state === 'checking' && ` ${percent(current.progress)}`})
+              ({current.state === 'checking' && current.progress > 0 && current.progress < 1
+                ? `sjekker filene ${percent(current.progress)}`
+                : uploadStateLabel[current.state].toLowerCase()}
+              )
             </span>
           )}
         </p>
@@ -102,8 +104,9 @@ function UploadRow({ job, onCancel, onDismiss }: { job: UploadJob } & Omit<Props
               </span>
               <span className="transfer-item-from">fra {it.client}</span>
               <span className="transfer-item-state">
-                {uploadStateLabel[it.state]}
-                {it.state === 'checking' && ` ${percent(it.progress)}`}
+                {it.state === 'checking' && it.progress > 0 && it.progress < 1
+                  ? `Sjekker filene ${percent(it.progress)}`
+                  : uploadStateLabel[it.state]}
               </span>
               {it.state === 'failed' && (
                 <span className="transfer-item-problem" title={it.error}>
