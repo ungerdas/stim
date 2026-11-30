@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api';
-import type { InstanceConfig, InstanceStatus, KindInfo } from '../types';
+import type { InstanceConfig, InstanceStatus, KindInfo, NBySettings } from '../types';
 import { bytes, count } from '../format';
 import { instanceProblemShort } from '../text';
 import { DEFAULT_PREFS, type ColumnPrefs } from '../columns';
@@ -20,6 +20,8 @@ interface Props {
   onBack: () => void;
   /** Bumped when a client is saved, so the SSH details are read again. */
   revision: number;
+  /** Called when the NBy settings change, so the upload button follows. */
+  onNBy: (s: NBySettings) => void;
 }
 
 const buildStamp = new Intl.DateTimeFormat('nb-NO', {
@@ -158,6 +160,8 @@ export function SettingsPage(props: Props) {
 
       <ProwlarrSection />
 
+      <NBySection onChange={props.onNBy} />
+
       <section className="settings-section" aria-labelledby="settings-display">
         <h2 id="settings-display" className="settings-heading">
           Visning
@@ -208,6 +212,119 @@ export function SettingsPage(props: Props) {
 }
 
 /** Where Stim searches trackers: a Prowlarr address and its API key. */
+function NBySection({ onChange }: { onChange: (s: NBySettings) => void }) {
+  const [key, setKey] = useState('');
+  const [set, setSet] = useState<NBySettings | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
+
+  useEffect(() => {
+    api
+      .nbySettings()
+      .then(setSet)
+      .catch(() => undefined);
+  }, []);
+
+  const save = async (change: { apiKey?: string; clearKey?: boolean; anonymous?: boolean; norTitle?: boolean }, done?: string) => {
+    setBusy(true);
+    try {
+      const s = await api.saveNBySettings(change);
+      setSet(s);
+      onChange(s);
+      if (change.apiKey !== undefined || change.clearKey) setKey('');
+      if (done) setStatus({ ok: true, text: done });
+    } catch (err) {
+      setStatus({ ok: false, text: (err as Error).message });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const test = async () => {
+    setBusy(true);
+    setStatus(null);
+    try {
+      const r = await api.testNBy(key.trim() || undefined);
+      setStatus(
+        r.ok
+          ? { ok: true, text: `Nøkkelen virker på ${r.site || 'NBy'}.` }
+          : { ok: false, text: r.code === 'auth' ? 'NBy godtok ikke nøkkelen.' : r.code === 'not-configured' ? 'Skriv inn en API-nøkkel først.' : (r.error ?? 'Ukjent feil.') },
+      );
+    } catch (e) {
+      setStatus({ ok: false, text: (e as Error).message });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="settings-section" aria-labelledby="settings-nby">
+      <h2 id="settings-nby" className="settings-heading">
+        Opplasting til NBy
+      </h2>
+      <p className="hint">
+        Merk torrenter i listen og trykk «Last opp …». Stim leser NFO-en, lager MediaInfo og laster opp til NordicBytes
+        slik devine gjør, og seeder NBy-torrenten fra de samme filene. Lag en API-nøkkel på{' '}
+        <a href="https://nordicbytes.org/account/apikey" target="_blank" rel="noreferrer">
+          NBy under API-nøkler
+        </a>{' '}
+        med tilgangene torrents:read og torrents:upload. Nøkkelen blir værende på Stim-serveren.
+      </p>
+      <form
+        className="settings-form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (key.trim()) void save({ apiKey: key.trim() }, 'Nøkkelen er lagret.');
+        }}
+      >
+        <label className="field field-grow">
+          <span className="field-label">API-nøkkel</span>
+          <input
+            type="password"
+            value={key}
+            onChange={(e) => setKey(e.target.value)}
+            placeholder={set?.hasApiKey ? 'Uendret' : ''}
+            autoComplete="new-password"
+          />
+        </label>
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={set?.anonymous ?? true}
+            disabled={!set || busy}
+            onChange={(e) => void save({ anonymous: e.target.checked })}
+          />
+          <span>Last opp anonymt</span>
+        </label>
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={set?.norTitle ?? true}
+            disabled={!set || busy}
+            onChange={(e) => void save({ norTitle: e.target.checked })}
+          />
+          <span>Skriv Aa, Ae og Oe som Å, Æ og Ø i norske og danske titler, som devine gjør</span>
+        </label>
+        <div className="dialog-actions">
+          {set?.hasApiKey && (
+            <button type="button" className="btn btn-quiet" onClick={() => void save({ clearKey: true }, 'Nøkkelen er fjernet.')} disabled={busy}>
+              Fjern nøkkelen
+            </button>
+          )}
+          <span className="dialog-spacer" />
+          <button type="button" className="btn" onClick={test} disabled={busy || (!key.trim() && !set?.hasApiKey)}>
+            Test nøkkelen
+          </button>
+          <button type="submit" className="btn btn-primary" disabled={busy || !key.trim()}>
+            Lagre
+          </button>
+        </div>
+        {status && <p className={status.ok ? 'status-ok' : 'status-bad'}>{status.text}</p>}
+      </form>
+    </section>
+  );
+}
+
 function ProwlarrSection() {
   const [url, setUrl] = useState('');
   const [key, setKey] = useState('');

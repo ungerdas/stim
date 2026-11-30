@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from './api';
-import type { InstanceConfig, InstanceStatus, KindInfo, Snapshot, Torrent, TransferJob } from './types';
+import type { InstanceConfig, InstanceStatus, KindInfo, NBySettings, Snapshot, Torrent, TransferJob, UploadJob } from './types';
 import { count, rate } from './format';
 import { connectionProblem } from './text';
 import { InstanceDialog } from './components/InstanceDialog';
@@ -8,6 +8,8 @@ import { MoveDialog } from './components/MoveDialog';
 import { StatsDialog } from './components/StatsDialog';
 import { DeleteDialog } from './components/DeleteDialog';
 import { TransferPanel } from './components/TransferPanel';
+import { UploadDialog } from './components/UploadDialog';
+import { UploadPanel } from './components/UploadPanel';
 import { DetailsPanel } from './components/DetailsPanel';
 import { OrphansDialog } from './components/OrphansDialog';
 import { SettingsPage } from './components/SettingsPage';
@@ -85,6 +87,9 @@ export default function App() {
   const [moveOpen, setMoveOpen] = useState(false);
   const [statsOpen, setStatsOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
+  const [uploadOpen, setUploadOpen] = useState(false);
+  const [nby, setNBy] = useState<NBySettings | null>(null);
+  const [uploads, setUploads] = useState<UploadJob[]>([]);
   const [jobs, setJobs] = useState<TransferJob[]>([]);
   const [dismissed, setDismissed] = useState<Set<string>>(() => loadSet(DISMISSED_KEY));
   // Trackers the user has unticked. Storing the hidden ones (rather than the
@@ -191,6 +196,54 @@ export default function App() {
     if (wasRunning.current && !anyRunning) refresh();
     wasRunning.current = anyRunning;
   }, [anyRunning, refresh]);
+
+  // Uploads to NBy, polled the same way. Nothing to ask for until a key is saved.
+  const loadUploads = useCallback(async () => {
+    try {
+      setUploads(await api.uploads());
+    } catch {
+      // As for moves.
+    }
+  }, []);
+  useEffect(() => {
+    api
+      .nbySettings()
+      .then(setNBy)
+      .catch(() => undefined);
+  }, []);
+  const anyUploading = uploads.some((j) => !j.finishedAt);
+  const watchUploads = nby?.hasApiKey === true || uploads.length > 0;
+  useEffect(() => {
+    if (!watchUploads) return;
+    loadUploads();
+    const timer = window.setInterval(loadUploads, anyUploading ? TRANSFER_POLL_MS : POLL_MS * 4);
+    return () => window.clearInterval(timer);
+  }, [loadUploads, anyUploading, watchUploads]);
+  // The NBy torrent shows up in the list when an upload finishes.
+  const wasUploading = useRef(false);
+  useEffect(() => {
+    if (wasUploading.current && !anyUploading) refresh();
+    wasUploading.current = anyUploading;
+  }, [anyUploading, refresh]);
+  const cancelUpload = (id: string) => {
+    api
+      .cancelUpload(id)
+      .then(loadUploads)
+      .catch((e) => setNotice({ text: (e as Error).message, bad: true }));
+  };
+  const dismissUpload = (id: string) => {
+    setUploads((prev) => prev.filter((j) => j.id !== id));
+    api.dismissUpload(id).catch(() => undefined);
+  };
+  const openUpload = () => {
+    setUploadOpen(true);
+    // The key may have been saved in another tab.
+    api
+      .nbySettings()
+      .then(setNBy)
+      .catch(() => undefined);
+  };
+  const closeUpload = useCallback(() => setUploadOpen(false), []);
 
   const dismissJob = (id: string) =>
     setDismissed((prev) => {
@@ -548,6 +601,7 @@ export default function App() {
           onCleanUp={setCleanUpServer}
           onBack={backToList}
           revision={configRevision}
+          onNBy={setNBy}
         />
       ) : (
       <>
@@ -629,6 +683,8 @@ export default function App() {
           onDismiss={dismissJob}
         />
 
+        <UploadPanel jobs={uploads} onCancel={cancelUpload} onDismiss={dismissUpload} />
+
         <div className="toolbar">
           <input
             type="search"
@@ -663,6 +719,15 @@ export default function App() {
               title={instances.length < 2 ? 'Legg til en klient til for å kunne flytte' : undefined}
             >
               Flytt til …
+            </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={openUpload}
+              disabled={selectedTorrents.length === 0}
+              title="Last opp til NBy"
+            >
+              Last opp …
             </button>
             <button
               type="button"
@@ -801,6 +866,23 @@ export default function App() {
           onEditInstance={(id) => {
             setMoveOpen(false);
             openEdit(id);
+          }}
+        />
+      )}
+
+      {uploadOpen && (
+        <UploadDialog
+          torrents={selectedTorrents}
+          settings={nby}
+          onClose={closeUpload}
+          onOpenSettings={() => {
+            setUploadOpen(false);
+            openSettings();
+          }}
+          onStarted={(job) => {
+            setUploadOpen(false);
+            setSelected(new Set());
+            setUploads((prev) => [job, ...prev.filter((j) => j.id !== job.id)]);
           }}
         />
       )}

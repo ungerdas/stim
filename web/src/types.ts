@@ -331,3 +331,98 @@ export interface SearchSettings {
   prowlarrUrl: string;
   hasApiKey: boolean;
 }
+
+/** Uploading to NordicBytes (NBy). The API key stays on the server. */
+export interface NBySettings {
+  hasApiKey: boolean;
+  /** Hide the uploader on NBy's listing (devine uploads so). */
+  anonymous: boolean;
+  /** Write Aa/Ae/Oe in Norwegian and Danish titles as Å/Æ/Ø. */
+  norTitle: boolean;
+}
+
+export interface NByTest {
+  ok: boolean;
+  site?: string;
+  code?: string;
+  error?: string;
+}
+
+/** What Stim works out about a release for NBy. */
+export interface NByDescription {
+  name: string;
+  categoryId: number;
+  typeId: number;
+  resolutionId: number;
+  resolution: string;
+  season?: number;
+  episode?: number;
+  imdb: number;
+  tmdb: number;
+}
+
+export type UploadProblem =
+  | 'not-configured'
+  | 'auth'
+  | 'cannot-add'
+  | 'not-complete'
+  | 'from-nby'
+  | 'no-ssh'
+  | 'no-nfo'
+  | 'no-video'
+  | 'no-tmdb'
+  | 'mediainfo'
+  | 'too-big'
+  | 'refused'
+  | 'uploaded-not-seeding'
+  | 'failed';
+
+export interface UploadPreview {
+  instanceId: string;
+  hash: string;
+  source: string;
+  client: string;
+  description: NByDescription;
+  nfo?: string;
+  video?: string;
+  existing?: { same: boolean; similar?: string[] };
+  problem?: UploadProblem;
+  detail?: string;
+}
+
+export interface UploadChanges {
+  name?: string;
+  tmdb?: number;
+}
+
+export type UploadState =
+  | 'queued'
+  | 'reading'
+  | 'mediainfo'
+  | 'uploading'
+  | 'fetching'
+  | 'checking'
+  | 'done'
+  | 'failed'
+  | 'cancelled';
+
+export interface UploadItem {
+  instanceId: string;
+  hash: string;
+  source: string;
+  name: string;
+  client: string;
+  state: UploadState;
+  progress: number;
+  code?: UploadProblem;
+  error?: string;
+  newHash?: string;
+}
+
+export interface UploadJob {
+  id: string;
+  createdAt: number;
+  finishedAt?: number;
+  cancelling?: boolean;
+  items: UploadItem[];
+}

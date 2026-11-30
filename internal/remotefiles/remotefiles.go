@@ -365,6 +365,30 @@ func (s *Session) Size(p string) (int64, error) {
 // OpenRead opens a file for reading.
 func (s *Session) OpenRead(p string) (io.ReadCloser, error) { return s.s.sftp.Open(p) }
 
+// File is a file opened for reading at any offset.
+type File interface {
+	io.ReaderAt
+	io.Closer
+}
+
+// OpenAt opens a regular file for reading at any offset, with its size.
+func (s *Session) OpenAt(p string) (File, int64, error) {
+	f, err := s.s.sftp.Open(p)
+	if err != nil {
+		return nil, 0, err
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, 0, err
+	}
+	if !fi.Mode().IsRegular() {
+		f.Close()
+		return nil, 0, fmt.Errorf("%s is not a regular file", p)
+	}
+	return f, fi.Size(), nil
+}
+
 // Create creates or truncates a file for writing.
 func (s *Session) Create(p string) (io.WriteCloser, error) { return s.s.sftp.Create(p) }
 

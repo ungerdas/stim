@@ -1,0 +1,101 @@
+package mediainfo
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+)
+
+// countingReader counts how much MediaInfo asked for.
+type countingReader struct {
+	r    *os.File
+	read atomic.Int64
+}
+
+func (c *countingReader) ReadAt(p []byte, off int64) (int, error) {
+	n, err := c.r.ReadAt(p, off)
+	c.read.Add(int64(n))
+	return n, err
+}
+
+func TestReport(t *testing.T) {
+	if _, err := exec.LookPath(Binary); err != nil {
+		t.Skip("mediainfo is not installed")
+	}
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg is not installed")
+	}
+	dir := t.TempDir()
+	name := "Show.S01E01.NORWEGiAN.1080p.TV2.WEB-DL.H.264-NORViNE.mkv"
+	file := filepath.Join(dir, name)
+	cmd := exec.Command("ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=25",
+		"-f", "lavfi", "-i", "sine=sample_rate=48000", "-t", "20", "-c:v", "libx264", "-preset", "ultrafast",
+		"-c:a", "aac", "-metadata:s:a:0", "language=nor", file)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Skipf("ffmpeg could not make a test file: %v %s", err, out)
+	}
+	local, err := exec.Command(Binary, file).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	f, _ := os.Open(file)
+	defer f.Close()
+	fi, _ := f.Stat()
+	cr := &countingReader{r: f}
+	report, err := Report(context.Background(), cr, fi.Size(), name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := strings.TrimRight(string(local), "\n")
+	want = completeName.ReplaceAllString(want, "${1}"+name)
+	if report != want {
+		t.Errorf("report differs from mediainfo on the file:\n%s\n---\n%s", report, want)
+	}
+	if !strings.Contains(report, "Complete name                            : "+name) {
+		t.Errorf("complete name not just the file name:\n%s", report)
+	}
+	w, h, il := Video(report)
+	if w != 1920 || h != 1080 || il {
+		t.Errorf("video %dx%d interlaced=%v", w, h, il)
+	}
+	t.Logf("read %d of %d bytes", cr.read.Load(), fi.Size())
+}
+
+func TestParseRange(t *testing.T) {
+	for _, tc := range []struct {
+		h          string
+		start, end int64
+		ok         bool
+	}{
+		{"bytes=0-99", 0, 99, true},
+		{"bytes=900-", 900, 999, true},
+		{"bytes=-100", 900, 999, true},
+		{"bytes=950-2000", 950, 999, true},
+		{"bytes=1000-", 0, 0, false},
+		{"bytes=5-1", 0, 0, false},
+		{"bytes=0-1,5-6", 0, 0, false},
+		{"items=0-1", 0, 0, false},
+	} {
+		s, e, ok := parseRange(tc.h, 1000)
+		if ok != tc.ok || (ok && (s != tc.start || e != tc.end)) {
+			t.Errorf("%s: %d-%d %v", tc.h, s, e, ok)
+		}
+	}
+}
+
+func TestVideo(t *testing.T) {
+	r := "General\nFormat : Matroska\n\nVideo\nWidth                                    : 3 840 pixels\nHeight                                   : 1 608 pixels\nScan type                                : Progressive\n\nAudio\nWidth : 2 pixels\n"
+	if w, h, il := Video(r); w != 3840 || h != 1608 || il {
+		t.Errorf("%d %d %v", w, h, il)
+	}
+	if w, _, _ := Video("General\n"); w != 0 {
+		t.Error("no video")
+	}
+	_ = bytes.MinRead
+}

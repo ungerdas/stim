@@ -41,6 +41,8 @@ Tidlig skjelett. Dette fungerer:
 - varsel om dobbeltseeding: samme torrent i flere klienter, med filter og hjelp til å fjerne kopiene
 - flytte torrenter mellom klienter på samme server, med valgfri flytting av filene til en ny mappe
 - flytte torrenter mellom servere: Stim kopierer filene over SSH, og kan slette dem på den gamle serveren
+- laste opp det du seeder til NBy (NordicBytes) slik `devine upload` gjør: Stim leser NFO-en, lager MediaInfo,
+  laster opp og seeder NBy-torrenten fra de samme filene
 
 Dette mangler foreløpig: legge til egne .torrent-filer og magnetlenker (utenom søket), endre
 etikett/kategori, og **innlogging**.
@@ -222,6 +224,44 @@ nettleseren.
 For rTorrent lager Stim mappen du velger først (gjennom rTorrent, eller over SSH bak ruTorrent), siden
 rTorrent ellers bare lager torrentens egen mappe og står stille hvis mappen over mangler.
 
+## Laste opp til NBy
+
+Utgivelser du allerede seeder kan lastes opp til [NordicBytes](https://nordicbytes.org) rett fra listen, med
+det samme `devine upload` sender.
+
+1. Lag en API-nøkkel på NBy under *API-nøkler* på kontoen din (`/account/apikey`) med tilgangene
+   `torrents:read` og `torrents:upload`, og lim den inn under **Innstillinger → Opplasting til NBy**.
+   «Test nøkkelen» sjekker den.
+2. Merk torrentene i listen og trykk **Last opp …**. Vinduet viser navnet torrenten får på NBy (det kan du
+   endre), hva Stim fant ut fra navnet og NFO-en, og om NBy allerede har en torrent med samme navn eller
+   andre utgivelser av samme episode, sesong eller film. Det som ikke kan lastes opp, står med grunnen.
+3. **Last opp** tar én torrent om gangen:
+   - leser NFO-en og lager MediaInfo av videofilen over SSH (første episode i en sesongpakke). `mediainfo`
+     leser bare de delene av filen den trenger.
+   - lager en ny `.torrent` av den du har, uten å hashe filene på nytt: samme filer og biter, merket
+     `source=NBy` og privat, uten den gamle trackeren og kommentaren.
+   - laster opp med NFO-en, MediaInfo, kategori, type, oppløsning, TMDB- og IMDb-ID, sesong og episode,
+     anonymt hvis det er valgt.
+   - henter NBy-torrenten med passkeyen din og legger den til i samme klient, på de samme filene og med
+     samme kategori eller etikett. Klienten sjekker filene og seeder når de er hele.
+
+Som devine regner Stim ut:
+
+- **Navn:** torrentens navn. I norske og danske utgivelser skrives Aa, Ae og Oe som Å, Æ og Ø i tittelen
+  (`Paa.Tynn.Is.2024…` blir `På.Tynn.Is.2024…`); det kan slås av i innstillingene.
+- **Type:** WEB og WEB-DL blir WEB-DL; Remux, Full Disc og Encode ut fra navnet.
+- **Oppløsning:** fra bredden i MediaInfo, som tåler beskjæring (1920 piksler blir 1080p), ellers høyden.
+- **TMDB og IMDb:** fra lenkene i NFO-en. NBy krever TMDB-ID; mangler lenken, skriver du ID-en (eller
+  lenken) i vinduet.
+- **Sesong og episode:** en sesongpakke får episode 0, COMPLETE og pakker med flere sesonger sesong 0.
+
+Klienten må ha SSH satt opp (som for flytting mellom servere), og utgivelsen må ha en NFO. Stim sender ingen
+beskrivelse, skjermbilder eller tagger, slik devine heller ikke gjør. Avbryter du, blir det som allerede er
+lastet opp, seedet likevel.
+
+API-nøkkelen blir på Stim-serveren og sendes aldri til nettleseren. Det gjør heller ikke nedlastingslenken
+fra NBy, som inneholder RSS-nøkkelen din.
+
 ## Trackerfeil og avregistrerte torrenter
 
 Stim leser trackerstatus fra hver klient og deler problemene i to filtre i sidemenyen:
@@ -337,6 +377,9 @@ STIM_HOST=0.0.0.0 ./bin/stim
 | `STIM_HOST` | `127.0.0.1` | Adressen Stim lytter på. Docker-imaget setter `0.0.0.0`. |
 | `STIM_PORT` | `7846` | Port. |
 | `STIM_CONFIG_DIR` | `config` | Mappen der `instances.json` lagres. |
+| `STIM_NBY_URL` | `https://nordicbytes.org` | Hvor opplastinger går. Bare for testing mot en etterligning av NBy. |
+
+Opplasting til NBy trenger `mediainfo` (kommandolinjeversjonen) i `PATH`. Docker-imaget har den.
 
 ## Utvikling
 
@@ -358,11 +401,14 @@ internal/client/qbittorrent/
 internal/client/deluge/
 internal/store/           klientoppsettet (instances.json)
 internal/transfer/        flytting mellom klienter (jobber, tilbakerulling)
-internal/torrentfile/     leser .torrent-filer (info-hash, filliste) uten å endre dem
+internal/torrentfile/     leser .torrent-filer (info-hash, filliste), og lager kopien som lastes opp
 internal/remotefiles/     filer over SFTP: lese, kopiere, liste, slette
 internal/orphans/         finner filer uten torrent
 internal/prowlarr/        søker og henter torrentfiler gjennom Prowlarr
 internal/search/          søk fra grensesnittet og nedlasting til en klient
+internal/mediainfo/       MediaInfo av en fil over SFTP, uten å hente hele filen
+internal/nby/             NBy-API-et, og navn, type og oppløsning slik devine regner dem ut
+internal/upload/          opplasting til NBy (jobber) og seeding av NBy-torrenten etterpå
 internal/manager/         én levende klient per instans, samlet og kort mellomlagret visning
 internal/api/             HTTP-API + servering av webgrensesnittet
 internal/webui/           innebygd frontend-build
@@ -407,6 +453,13 @@ Webgrensesnittet henter klienttypene fra `/api/kinds` og trenger ingen endringer
 | `GET` | `/api/transfers` | flyttejobber, nyeste først |
 | `POST` | `/api/transfers` | `{"targetId", "removeFromSource", "newPath", "items": [{"instanceId", "hash"}]}`; mellom servere også `"copyFiles": true, "targetPath", "deleteSourceFiles"` |
 | `POST` | `/api/transfers/{id}/cancel` | avbryt en flyttejobb |
+| `GET`/`PUT` | `/api/nby/settings` | NBy-innstillingene (nøkkelen vises aldri; utelatt nøkkel = behold, `"clearKey": true` fjerner den) |
+| `POST` | `/api/nby/test` | `{"apiKey"}`: test en nøkkel uten å lagre (tom: den lagrede) |
+| `POST` | `/api/nby/preview` | `{"items": [{"instanceId", "hash"}]}`: hva som vil bli lastet opp, og hva NBy har fra før |
+| `GET` | `/api/nby/uploads` | opplastingsjobber, nyeste først |
+| `POST` | `/api/nby/uploads` | `{"items": [{"instanceId", "hash", "changes": {"name", "tmdb", …}}]}` |
+| `POST` | `/api/nby/uploads/{id}/cancel` | avbryt en opplastingsjobb |
+| `DELETE` | `/api/nby/uploads/{id}` | fjern en ferdig jobb fra listen |
 
 ## Kjente begrensninger
 

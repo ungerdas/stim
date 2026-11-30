@@ -14,9 +14,11 @@ import (
 
 	"github.com/ungerdas/stim/internal/api"
 	"github.com/ungerdas/stim/internal/manager"
+	"github.com/ungerdas/stim/internal/nby"
 	"github.com/ungerdas/stim/internal/search"
 	"github.com/ungerdas/stim/internal/store"
 	"github.com/ungerdas/stim/internal/transfer"
+	"github.com/ungerdas/stim/internal/upload"
 	"github.com/ungerdas/stim/internal/webui"
 
 	// Client adapters register themselves on import. Add new ones here.
@@ -57,6 +59,8 @@ func main() {
 	host := env("STIM_HOST", "127.0.0.1")
 	port := env("STIM_PORT", "7846")
 	configDir := env("STIM_CONFIG_DIR", "config")
+	// Where uploads go. Only for testing against a stand-in for NBy.
+	nbyURL := env("STIM_NBY_URL", nby.BaseURL)
 
 	st, err := store.Open(configDir)
 	if err != nil {
@@ -70,7 +74,7 @@ func main() {
 
 	srv := &http.Server{
 		Addr:              net.JoinHostPort(host, port),
-		Handler:           api.New(st, mgr, transfers, search.New(st, mgr), webui.FS(), version),
+		Handler:           api.New(st, mgr, transfers, search.New(st, mgr), upload.New(mgr, transfers, st, nbyURL), webui.FS(), version),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 

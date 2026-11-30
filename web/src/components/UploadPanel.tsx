@@ -1,0 +1,119 @@
+import { useState } from 'react';
+import type { UploadItem, UploadJob } from '../types';
+import { count, percent } from '../format';
+import { uploadProblem, uploadStateLabel } from '../text';
+
+interface Props {
+  jobs: UploadJob[];
+  onCancel: (id: string) => void;
+  onDismiss: (id: string) => void;
+}
+
+/** How far an item has come, 0..1: the check of the files is the long part. */
+function itemProgress(it: UploadItem): number {
+  switch (it.state) {
+    case 'done':
+    case 'failed':
+    case 'cancelled':
+      return 1;
+    case 'reading':
+      return 0.05;
+    case 'mediainfo':
+      return 0.15;
+    case 'uploading':
+      return 0.3;
+    case 'fetching':
+      return 0.4;
+    case 'checking':
+      return 0.4 + 0.6 * it.progress;
+    default:
+      return 0;
+  }
+}
+
+/** Uploads to NBy, shown above the list like moves. */
+export function UploadPanel({ jobs, onCancel, onDismiss }: Props) {
+  if (jobs.length === 0) return null;
+  return (
+    <section className="transfers" aria-label="Opplasting til NBy">
+      {jobs.map((job) => (
+        <UploadRow key={job.id} job={job} onCancel={onCancel} onDismiss={onDismiss} />
+      ))}
+    </section>
+  );
+}
+
+function UploadRow({ job, onCancel, onDismiss }: { job: UploadJob } & Omit<Props, 'jobs'>) {
+  const running = !job.finishedAt;
+  const [open, setOpen] = useState(running);
+  const total = job.items.length;
+  const done = job.items.filter((i) => i.state === 'done').length;
+  const failed = job.items.filter((i) => i.state === 'failed').length;
+  const cancelled = job.items.filter((i) => i.state === 'cancelled').length;
+  const current = job.items.find((i) => !['queued', 'done', 'failed', 'cancelled'].includes(i.state));
+  const progress = job.items.reduce((n, i) => n + itemProgress(i), 0) / total;
+
+  const summary = running
+    ? job.cancelling
+      ? 'Avbryter etter torrenten som er i gang …'
+      : `Laster opp ${count(Math.min(total, done + failed + 1))} av ${count(total)}`
+    : `Lastet opp ${count(done)} av ${count(total)}`;
+  const extras = [failed > 0 && `${count(failed)} feilet`, cancelled > 0 && `${count(cancelled)} avbrutt`].filter(Boolean);
+
+  return (
+    <div className={`transfer${failed > 0 ? ' has-failures' : ''}`}>
+      <div className="transfer-head">
+        <span className="upload-mark" aria-hidden="true">
+          ↑
+        </span>
+        <p className="transfer-summary">
+          <strong>Til NBy:</strong> {summary}
+          {extras.length > 0 && <span className="transfer-bad">, {extras.join(', ')}</span>}
+          {running && current && !job.cancelling && (
+            <span className="transfer-current">
+              {' '}
+              ({uploadStateLabel[current.state].toLowerCase()}
+              {current.state === 'checking' && ` ${percent(current.progress)}`})
+            </span>
+          )}
+        </p>
+        <span className="bar transfer-bar" aria-hidden="true">
+          <span className="bar-fill" style={{ width: `${Math.round(progress * 100)}%` }} />
+        </span>
+        <button type="button" className="btn btn-small" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
+          {open ? 'Skjul' : 'Detaljer'}
+        </button>
+        {running ? (
+          <button type="button" className="btn btn-small" onClick={() => onCancel(job.id)} disabled={job.cancelling}>
+            Avbryt
+          </button>
+        ) : (
+          <button type="button" className="btn btn-small" onClick={() => onDismiss(job.id)}>
+            Lukk
+          </button>
+        )}
+      </div>
+      {open && (
+        <ul className="transfer-items">
+          {job.items.map((it) => (
+            <li key={`${it.instanceId}:${it.hash}`} className={`transfer-item state-${it.state}`}>
+              <span className="transfer-item-name" title={it.name || it.source}>
+                {it.name || it.source}
+              </span>
+              <span className="transfer-item-from">fra {it.client}</span>
+              <span className="transfer-item-state">
+                {uploadStateLabel[it.state]}
+                {it.state === 'checking' && ` ${percent(it.progress)}`}
+              </span>
+              {it.state === 'failed' && (
+                <span className="transfer-item-problem" title={it.error}>
+                  {uploadProblem(it.code, it.error, it.client)}
+                </span>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}

@@ -135,3 +135,53 @@ export function transferProblem(item: TransferItem, copyFiles = false): { text: 
   if (text) return { text, detail: item.error };
   return { text: item.error || 'Ukjent feil.' };
 }
+
+/** Labels for the steps of an upload to NBy. */
+export const uploadStateLabel: Record<import('./types').UploadState, string> = {
+  queued: 'Venter',
+  reading: 'Leser NFO',
+  mediainfo: 'Lager MediaInfo',
+  uploading: 'Laster opp',
+  fetching: 'Henter torrenten',
+  checking: 'Sjekker filene',
+  done: 'Seeder',
+  failed: 'Feilet',
+  cancelled: 'Avbrutt',
+};
+
+/** Why a torrent can't go to NBy, or what went wrong on the way. */
+export function uploadProblem(code: import('./types').UploadProblem | undefined, detail = '', client = ''): string {
+  const why = detail.replace(/^NBy refused the upload: /, '').replace(/^uploaded, but /, '');
+  switch (code) {
+    case 'not-configured':
+      return 'Ingen API-nøkkel for NBy er lagret. Legg den inn under Innstillinger → Opplasting til NBy.';
+    case 'auth':
+      return 'NBy godtok ikke API-nøkkelen. Den må ha tilgangene torrents:read og torrents:upload.';
+    case 'cannot-add':
+      return 'Denne klienten kan ikke ta imot torrenter fra Stim.';
+    case 'not-complete':
+      return 'Ikke ferdig nedlastet.';
+    case 'from-nby':
+      return 'Er allerede en NBy-torrent.';
+    case 'no-ssh':
+      return `SSH til serveren til ${client || 'klienten'} er ikke satt opp og testet. Stim trenger det for å lese NFO-en og lage MediaInfo.`;
+    case 'no-nfo':
+      return 'Fant ingen NFO i utgivelsen.';
+    case 'no-video':
+      return 'Fant ingen videofil å lage MediaInfo av.';
+    case 'no-tmdb':
+      return 'NFO-en har ingen TMDB-lenke. NBy krever TMDB-ID for film og TV.';
+    case 'mediainfo':
+      return `MediaInfo feilet: ${why}`;
+    case 'too-big':
+      return 'Torrentfilen blir større enn 1 MiB, som er grensen på NBy.';
+    case 'refused':
+      return `NBy avviste opplastingen: ${why}`;
+    case 'uploaded-not-seeding':
+      return /incomplete/.test(why)
+        ? `Lastet opp til NBy, men ${client || 'klienten'} fant ikke alle filene, så NBy-torrenten står stoppet der. Sjekk at filene ligger der de skal.`
+        : `Lastet opp til NBy, men Stim fikk ikke lagt NBy-torrenten til i ${client || 'klienten'}. Last den ned fra NBy og legg den til selv.`;
+    default:
+      return detail || 'Ukjent feil.';
+  }
+}

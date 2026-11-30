@@ -22,6 +22,7 @@ import (
 	"github.com/ungerdas/stim/internal/search"
 	"github.com/ungerdas/stim/internal/store"
 	"github.com/ungerdas/stim/internal/transfer"
+	"github.com/ungerdas/stim/internal/upload"
 )
 
 // Server wires the store and manager to HTTP.
@@ -30,13 +31,14 @@ type Server struct {
 	manager   *manager.Manager
 	transfers *transfer.Engine
 	search    *search.Service
+	uploads   *upload.Engine
 	ui        fs.FS
 	version   string
 }
 
 // New builds the HTTP handler. ui is the built frontend (may be empty).
-func New(s *store.Store, m *manager.Manager, t *transfer.Engine, sr *search.Service, ui fs.FS, version string) http.Handler {
-	srv := &Server{store: s, manager: m, transfers: t, search: sr, ui: ui, version: version}
+func New(s *store.Store, m *manager.Manager, t *transfer.Engine, sr *search.Service, up *upload.Engine, ui fs.FS, version string) http.Handler {
+	srv := &Server{store: s, manager: m, transfers: t, search: sr, uploads: up, ui: ui, version: version}
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /api/health", srv.health)
@@ -60,6 +62,14 @@ func New(s *store.Store, m *manager.Manager, t *transfer.Engine, sr *search.Serv
 	mux.HandleFunc("GET /api/search/indexers", srv.searchIndexers)
 	mux.HandleFunc("POST /api/search", srv.runSearch)
 	mux.HandleFunc("POST /api/search/grab", srv.grab)
+	mux.HandleFunc("GET /api/nby/settings", srv.nbySettings)
+	mux.HandleFunc("PUT /api/nby/settings", srv.saveNBySettings)
+	mux.HandleFunc("POST /api/nby/test", srv.testNBy)
+	mux.HandleFunc("POST /api/nby/preview", srv.previewNBy)
+	mux.HandleFunc("GET /api/nby/uploads", srv.listUploads)
+	mux.HandleFunc("POST /api/nby/uploads", srv.startUpload)
+	mux.HandleFunc("POST /api/nby/uploads/{id}/cancel", srv.cancelUpload)
+	mux.HandleFunc("DELETE /api/nby/uploads/{id}", srv.dismissUpload)
 	mux.HandleFunc("GET /api/transfers", srv.listTransfers)
 	mux.HandleFunc("POST /api/transfers", srv.startTransfer)
 	mux.HandleFunc("POST /api/transfers/{id}/cancel", srv.cancelTransfer)

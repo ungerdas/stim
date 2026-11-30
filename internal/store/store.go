@@ -125,6 +125,42 @@ func (s *Store) SetHostKey(id, hostKey string) error {
 type file struct {
 	Instances []Instance `json:"instances"`
 	Search    Search     `json:"search,omitempty"`
+	NBy       *NBy       `json:"nby,omitempty"`
+}
+
+// NBy is how Stim uploads to NordicBytes. The API key stays on the server.
+type NBy struct {
+	APIKey string `json:"apiKey,omitempty"`
+	// Anonymous hides the uploader on NBy's listing (devine uploads so).
+	Anonymous bool `json:"anonymous"`
+	// NorTitle writes Aa/Ae/Oe in Norwegian and Danish titles as Å/Æ/Ø.
+	NorTitle bool `json:"norTitle"`
+}
+
+// DefaultNBy is what uploads do until changed: as devine does.
+var DefaultNBy = NBy{Anonymous: true, NorTitle: true}
+
+// NBySettings returns the NBy upload settings.
+func (s *Store) NBySettings() NBy {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.data.NBy == nil {
+		return DefaultNBy
+	}
+	return *s.data.NBy
+}
+
+// SetNBySettings replaces the NBy upload settings.
+func (s *Store) SetNBySettings(in NBy) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	old := s.data.NBy
+	s.data.NBy = &in
+	if err := s.save(); err != nil {
+		s.data.NBy = old
+		return err
+	}
+	return nil
 }
 
 // Search is how Stim reaches the indexer manager it searches trackers

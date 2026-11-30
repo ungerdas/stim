@@ -19,9 +19,10 @@ COPY --from=web /src/internal/webui/dist/ internal/webui/dist/
 ARG VERSION=dev
 RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/stim ./cmd/stim
 
-# 3. Small runtime image.
+# 3. Small runtime image. mediainfo makes the MediaInfo reports for uploads
+#    (it reads files on the servers through Stim, over SFTP).
 FROM alpine:3.22
-RUN apk add --no-cache ca-certificates tzdata \
+RUN apk add --no-cache ca-certificates tzdata mediainfo \
     && adduser -D -u 1000 stim \
     && mkdir /config && chown stim:stim /config
 COPY --from=build /out/stim /usr/local/bin/stim

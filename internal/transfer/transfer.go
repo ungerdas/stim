@@ -920,6 +920,12 @@ func (e *Engine) appear(ctx context.Context, dst client.Transferer, ids []string
 
 // check starts a recheck in the target and waits for it to finish.
 func (e *Engine) check(ctx context.Context, job *Job, i int, dst client.Transferer, hash string) (client.Torrent, error) {
+	return e.checkFiles(ctx, dst, hash, func(p float64) { e.update(job, i, func(it *Item) { it.Progress = p }) })
+}
+
+// checkFiles has dst hash a torrent's files and waits for the result,
+// reporting the progress as it goes.
+func (e *Engine) checkFiles(ctx context.Context, dst client.Transferer, hash string, progress func(float64)) (client.Torrent, error) {
 	if err := e.call(ctx, func(ctx context.Context) error { return dst.Recheck(ctx, hash) }); err != nil {
 		return client.Torrent{}, fmt.Errorf("the target client would not check the files: %w", err)
 	}
@@ -945,7 +951,7 @@ func (e *Engine) check(ctx context.Context, job *Job, i int, dst client.Transfer
 		if !found {
 			return client.Torrent{}, errors.New("the torrent disappeared from the target client during the check")
 		}
-		e.update(job, i, func(it *Item) { it.Progress = t.Progress })
+		progress(t.Progress)
 		settled := !idleSince.IsZero() && time.Since(idleSince) >= e.timing.SettleFor
 		switch {
 		case t.State == client.StateChecking:
