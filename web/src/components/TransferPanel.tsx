@@ -127,7 +127,7 @@ function JobRow({ job, instances, colorOf, onCancel, onDismiss }: { job: Transfe
           {running && current && !job.cancelling && (
             <span className="transfer-current">
               {' '}
-              ({transferStateLabel[current.state].toLowerCase()}
+              ({(transferStateLabel[current.state] ?? current.state).toLowerCase()}
               {stateDetail(current)})
             </span>
           )}
@@ -174,7 +174,7 @@ function JobRow({ job, instances, colorOf, onCancel, onDismiss }: { job: Transfe
                 </span>
                 <span className="transfer-item-from">fra {nameOf(item.sourceId)}</span>
                 <span className="transfer-item-state">
-                  {transferStateLabel[item.state]}
+                  {transferStateLabel[item.state] ?? item.state}
                   {stateDetail(item)}
                 </span>
                 {problem && (

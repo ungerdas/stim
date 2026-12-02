@@ -26,15 +26,13 @@ type State string
 
 const (
 	StateQueued    State = "queued"
-	StateFetching  State = "fetching" // getting the .torrent file from the source
-	StateCopying   State = "copying"  // copying the files to the target server
-	StateAdding    State = "adding"   // handing it to the target, stopped
-	StateChecking  State = "checking" // target is hashing the files
-	StateRemoving  State = "removing" // removing from the source, data kept
-	StateMoving    State = "moving"   // target is moving the data to the new folder
-	// The target client points the torrents it had already on the same
-	// files at the new folder, and checks them (see Engine.follow).
-	StateFollowing State = "following"
+	StateFetching  State = "fetching"  // getting the .torrent file from the source
+	StateCopying   State = "copying"   // copying the files to the target server
+	StateAdding    State = "adding"    // handing it to the target, stopped
+	StateChecking  State = "checking"  // target is hashing the files
+	StateRemoving  State = "removing"  // removing from the source, data kept
+	StateMoving    State = "moving"    // target is moving the data to the new folder
+	StateFollowing State = "following" // target re-points the torrents it had on the same files (see Engine.follow)
 	StateDone      State = "done"
 	StateFailed    State = "failed"
 	StateCancelled State = "cancelled"

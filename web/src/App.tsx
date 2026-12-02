@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { api } from './api';
+import { api, onNewBuild } from './api';
 import type {
   InstanceConfig,
   InstanceStatus,
@@ -84,6 +84,9 @@ const TEXT_KEYS: SortKey[] = ['name', 'instance', 'state', 'label', 'tracker'];
 
 export default function App() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+  // Stim was updated after this page was loaded.
+  const [updated, setUpdated] = useState(false);
+  useEffect(() => onNewBuild(() => setUpdated(true)), []);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [kinds, setKinds] = useState<KindInfo[]>([]);
   const [instanceFilter, setInstanceFilter] = useState('all');
@@ -646,6 +649,19 @@ export default function App() {
       />
 
       <main className="main">
+        {updated && (
+          <div className="banner banner-warn" role="status">
+            <p>
+              <strong>Stim er oppdatert.</strong> Last siden på nytt for å få den nye versjonen. Det som kjører, fortsetter
+              på serveren.
+            </p>
+            <div className="banner-actions">
+              <button type="button" className="btn btn-small" onClick={() => window.location.reload()}>
+                Last siden på nytt
+              </button>
+            </div>
+          </div>
+        )}
         {loadError && (
           <p className="banner banner-bad" role="alert">
             Får ikke kontakt med Stim-serveren ({loadError}). Prøver igjen om noen sekunder.

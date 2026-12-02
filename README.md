@@ -64,6 +64,10 @@ docker compose up -d --build
 Åpne `http://<server>:7846` og velg **Legg til klient**. Senere legger du til og endrer klienter under
 **Innstillinger** (tannhjulet ved navnet øverst i sidemenyen, eller `/#innstillinger`).
 
+For å oppdatere: `git pull && docker compose up -d --build`. Vent til ingen flytting eller opplasting
+kjører: de lever i Stim og blir borte når Stim starter på nytt (det som var gjort, står seg). En side som
+var åpen fra før, sier fra om at Stim er oppdatert, og ber deg laste den på nytt.
+
 - **qBittorrent:** adressen til WebUI-et, f.eks. `http://192.168.1.10:8080`, pluss brukernavn og passord.
 - **Deluge:** adressen til webgrensesnittet, f.eks. `http://192.168.1.10:8112`, pluss passordet til
   webgrensesnittet. Stim kobler webgrensesnittet til første daemon i Connection Manager hvis det

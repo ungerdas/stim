@@ -11,6 +11,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -80,7 +81,41 @@ func New(s *store.Store, m *manager.Manager, t *transfer.Engine, sr *search.Serv
 	})
 	mux.Handle("/", srv.static())
 
-	return guard(mux)
+	return guard(stamp(mux, uiBuild(ui)))
+}
+
+// uiBuild names the web UI build that is embedded: its entry script, which
+// carries a content hash. Empty when the UI was not built.
+func uiBuild(ui fs.FS) string {
+	if ui == nil {
+		return ""
+	}
+	b, err := fs.ReadFile(ui, "index.html")
+	if err != nil {
+		return ""
+	}
+	m := entryScript.FindSubmatch(b)
+	if m == nil {
+		return ""
+	}
+	return string(m[1])
+}
+
+var entryScript = regexp.MustCompile(`/assets/(index-[\w-]+\.js)`)
+
+// stamp tells every API answer which UI build this server has, so a page
+// loaded before Stim was updated can tell, and ask to be reloaded instead
+// of meeting answers it does not know.
+func stamp(next http.Handler, build string) http.Handler {
+	if build == "" {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			w.Header().Set("X-Stim-UI", build)
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // guard rejects cross-site writes. Stim has no login of its own yet, so a

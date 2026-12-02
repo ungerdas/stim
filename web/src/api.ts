@@ -19,11 +19,42 @@ import type {
   UploadRequestItem,
 } from './types';
 
+/** This page's own build: the entry script's name, which carries a content
+ * hash. Null in development, where there is no such script. */
+const ownBuild = (() => {
+  try {
+    return /\/assets\/(index-[\w-]+\.js)$/.exec(new URL(import.meta.url).pathname)?.[1] ?? null;
+  } catch {
+    return null;
+  }
+})();
+
+let newerBuild = false;
+const onNewer = new Set<() => void>();
+
+/** Calls fn once the server turns out to have another build of the web UI
+ * than this page: Stim was updated after the page was loaded. */
+export function onNewBuild(fn: () => void): () => void {
+  if (newerBuild) fn();
+  onNewer.add(fn);
+  return () => {
+    onNewer.delete(fn);
+  };
+}
+
+function noteBuild(res: Response) {
+  const theirs = res.headers.get('X-Stim-UI');
+  if (newerBuild || !ownBuild || !theirs || theirs === ownBuild) return;
+  newerBuild = true;
+  onNewer.forEach((fn) => fn());
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     ...init,
     headers: init?.body ? { 'Content-Type': 'application/json' } : undefined,
   });
+  noteBuild(res);
   if (res.status === 204) return undefined as T;
   const data = await res.json().catch(() => null);
   if (!res.ok) {

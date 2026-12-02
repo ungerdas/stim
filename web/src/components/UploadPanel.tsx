@@ -81,7 +81,7 @@ function UploadRow({ job, onCancel, onDismiss }: { job: UploadJob } & Omit<Props
               {' '}
               ({current.state === 'checking' && current.progress > 0 && current.progress < 1
                 ? `sjekker filene ${percent(current.progress)}`
-                : uploadStateLabel[current.state].toLowerCase()}
+                : (uploadStateLabel[current.state] ?? current.state).toLowerCase()}
               )
             </span>
           )}
@@ -118,10 +118,10 @@ function UploadRow({ job, onCancel, onDismiss }: { job: UploadJob } & Omit<Props
                   : it.page && it.state !== 'failed'
                     ? (
                         <a href={it.page} target="_blank" rel="noreferrer">
-                          {uploadStateLabel[it.state]}
+                          {uploadStateLabel[it.state] ?? it.state}
                         </a>
                       )
-                    : uploadStateLabel[it.state]}
+                    : (uploadStateLabel[it.state] ?? it.state)}
               </span>
               {it.state === 'failed' && (
                 <span className="transfer-item-problem" title={it.error}>
