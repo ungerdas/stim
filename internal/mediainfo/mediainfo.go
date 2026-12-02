@@ -28,6 +28,9 @@ import (
 // Binary is the mediainfo command.
 var Binary = "mediainfo"
 
+// timeout is how long MediaInfo may take, reading over SFTP.
+const timeout = 5 * time.Minute
+
 // ErrMissing means the mediainfo command isn't installed.
 var ErrMissing = errors.New("the mediainfo command is not installed")
 
@@ -53,7 +56,7 @@ func Report(ctx context.Context, r io.ReaderAt, size int64, name string) (string
 	go func() { _ = srv.Serve(ln) }()
 	defer srv.Close()
 
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	var stderr bytes.Buffer
 	cmd := exec.CommandContext(ctx, bin, "http://"+ln.Addr().String()+p)
@@ -100,10 +103,55 @@ func rangeHandler(path string, r io.ReaderAt, size int64) http.Handler {
 		if req.Method == http.MethodHead || size == 0 {
 			return
 		}
-		// Big reads: over SFTP each read is a round trip. MediaInfo hangs up
-		// once it has what it wants; the copy stops at the failed write.
-		_, _ = io.CopyBuffer(w, io.NewSectionReader(r, start, end-start+1), make([]byte, 1<<20))
+		serve(req.Context(), w, r, start, end)
 	})
+}
+
+// chunk is how much of the file is read at a time. Over SFTP every read is
+// a round trip to the server, and a big one goes out as many requests at
+// once; MediaInfo may want a few hundred MB of a big film.
+const chunk = 4 << 20
+
+// serve writes bytes start to end of r to w, reading the next chunks while
+// writing. It stops when MediaInfo hangs up, which it does once it has what
+// it wants.
+func serve(ctx context.Context, w io.Writer, r io.ReaderAt, start, end int64) {
+	type piece struct {
+		b   []byte
+		err error
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	pieces := make(chan piece, 2)
+	go func() {
+		defer close(pieces)
+		for off := start; off <= end; {
+			b := make([]byte, min(int64(chunk), end-off+1))
+			n, err := r.ReadAt(b, off)
+			if err == io.EOF && n == len(b) {
+				err = nil
+			}
+			select {
+			case pieces <- piece{b[:n], err}:
+			case <-ctx.Done():
+				return
+			}
+			if err != nil || n == 0 {
+				return
+			}
+			off += int64(n)
+		}
+	}()
+	for p := range pieces {
+		if len(p.b) > 0 {
+			if _, err := w.Write(p.b); err != nil {
+				return
+			}
+		}
+		if p.err != nil {
+			return
+		}
+	}
 }
 
 func mustUnescape(p string) string {

@@ -214,7 +214,9 @@ export function uploadProblem(
         ? 'Ingen NFO, så den lastes opp uten. NBy krever TMDB-ID for film og TV.'
         : 'NFO-en har ingen TMDB-lenke. NBy krever TMDB-ID for film og TV.';
     case 'mediainfo':
-      return `MediaInfo feilet: ${why}`;
+      return /took too long/.test(why)
+        ? 'MediaInfo tok for lang tid: Stim fikk ikke lest nok av videofilen over SSH. Prøv igjen.'
+        : `MediaInfo feilet: ${why}`;
     case 'too-big':
       return 'Torrentfilen blir større enn 1 MiB, som er grensen på NBy.';
     case 'refused':

@@ -127,7 +127,8 @@ func (s *Server) previewUpload(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "pick between 1 and 200 torrents")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+	// MediaInfo of a big film far away takes a while.
+	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Minute)
 	defer cancel()
 	list, err := s.uploads.Previews(ctx, in.Items)
 	if err != nil {

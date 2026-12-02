@@ -392,8 +392,11 @@ func (e *Engine) mediaInfo(ctx context.Context, r Ref, g *gathered) (string, err
 	text, err := mediainfo.Report(ctx, f, size, path.Base(g.video))
 	f.Close()
 	if err != nil {
-		if ctx.Err() != nil {
+		if errors.Is(ctx.Err(), context.Canceled) {
 			return "", ctx.Err()
+		}
+		if ctx.Err() != nil {
+			return "", problem(CodeMediaInfo, "reading %s took too long", path.Base(g.video))
 		}
 		return "", problem(CodeMediaInfo, "%v", err)
 	}

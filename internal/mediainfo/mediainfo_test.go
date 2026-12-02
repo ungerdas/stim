@@ -9,17 +9,23 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
-// countingReader counts how much MediaInfo asked for.
+// countingReader counts how much MediaInfo asked for, and in how many
+// reads; each read can take as long as a round trip to a server.
 type countingReader struct {
-	r    *os.File
-	read atomic.Int64
+	r     *os.File
+	read  atomic.Int64
+	calls atomic.Int64
+	delay time.Duration
 }
 
 func (c *countingReader) ReadAt(p []byte, off int64) (int, error) {
+	time.Sleep(c.delay)
 	n, err := c.r.ReadAt(p, off)
 	c.read.Add(int64(n))
+	c.calls.Add(1)
 	return n, err
 }
 
@@ -64,7 +70,18 @@ func TestReport(t *testing.T) {
 	if w != 1920 || h != 1080 || il {
 		t.Errorf("video %dx%d interlaced=%v", w, h, il)
 	}
-	t.Logf("read %d of %d bytes", cr.read.Load(), fi.Size())
+	t.Logf("read %d of %d bytes in %d reads", cr.read.Load(), fi.Size(), cr.calls.Load())
+
+	// Far from the server, every read is a round trip: reads must be big.
+	slow := &countingReader{r: f, delay: 30 * time.Millisecond}
+	start := time.Now()
+	if _, err := Report(context.Background(), slow, fi.Size(), name); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("30 ms a read: %d reads, %s", slow.calls.Load(), time.Since(start).Round(time.Millisecond))
+	if n := slow.calls.Load(); n > 40 {
+		t.Errorf("%d reads of the file; each is a round trip over SFTP", n)
+	}
 }
 
 func TestParseRange(t *testing.T) {
