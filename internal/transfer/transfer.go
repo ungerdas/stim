@@ -32,6 +32,9 @@ const (
 	StateChecking  State = "checking" // target is hashing the files
 	StateRemoving  State = "removing" // removing from the source, data kept
 	StateMoving    State = "moving"   // target is moving the data to the new folder
+	// The target client points the torrents it had already on the same
+	// files at the new folder, and checks them (see Engine.follow).
+	StateFollowing State = "following"
 	StateDone      State = "done"
 	StateFailed    State = "failed"
 	StateCancelled State = "cancelled"
@@ -72,6 +75,12 @@ type Item struct {
 	Note       string `json:"note,omitempty"`
 	NoteDetail string `json:"noteDetail,omitempty"`
 	Shared     int    `json:"shared,omitempty"` // with NoteShared: how many torrents use the files
+	// Adopted is true when the target already had the torrent, stopped, on
+	// the same files, and Stim took that copy over (see adoptable).
+	Adopted bool `json:"adopted,omitempty"`
+	// Followed counts the torrents already in the target client that use
+	// the same files and were moved to the new folder along with them.
+	Followed int `json:"followed,omitempty"`
 }
 
 // Why the files on the old server were kept although deletion was asked for.
@@ -141,6 +150,9 @@ const (
 	CodeDataNotFound = "data-not-found" // target did not find all pieces
 	CodeSourceKept   = "source-not-removed"
 	CodeMoveFailed   = "move-failed"
+	// The files moved, but a torrent the target client already had on them
+	// could not follow (see Engine.follow).
+	CodeFollowFailed = "follow-failed"
 	CodeUnsupported  = "unsupported"
 	CodeHostKey      = "host-key-changed"
 	CodeSSH          = "ssh-failed"
@@ -469,6 +481,21 @@ func candidates(hash string, tf *torrentfile.File) []string {
 	return out
 }
 
+// adoptable reports whether the target's copy of a torrent (there) can be
+// taken over instead of adding the torrent again: stopped, in a client on
+// the same server, and using the very same files as the source's copy (t).
+// That is what a move cut off half-way leaves behind, for instance when
+// Stim was restarted while the target checked the files: the target's copy
+// stopped, the source's untouched. A copy in another folder, or one that is
+// running, may be there on purpose and stays a duplicate.
+func adoptable(job *Job, srcInst, dstInst store.Instance, t, there client.Torrent) bool {
+	return !job.CopyFiles &&
+		srcInst.Server() == dstInst.Server() &&
+		there.State == client.StatePaused &&
+		there.Name == t.Name &&
+		samePath(there.SavePath, t.SavePath)
+}
+
 func (e *Engine) lookupTorrent(ctx context.Context, c client.Transferer, hash string) (client.Torrent, bool, error) {
 	var (
 		t  client.Torrent
@@ -533,9 +560,12 @@ func (e *Engine) moveOne(ctx context.Context, job *Job, i int, g *groups) error 
 		return fail(CodeWrongFile, "the torrent file could not be read: %v", err)
 	}
 	ids := candidates(hash, tf)
-	if _, _, exists, err := e.lookupAny(ctx, dst, ids); err != nil {
+	there, thereHash, exists, err := e.lookupAny(ctx, dst, ids)
+	if err != nil {
 		return err
-	} else if exists {
+	}
+	adopt := exists && adoptable(job, srcInst, dstInst, t, there)
+	if exists && !adopt {
 		return fail(CodeDuplicate, "the target client already has this torrent")
 	}
 
@@ -568,19 +598,28 @@ func (e *Engine) moveOne(ctx context.Context, job *Job, i int, g *groups) error 
 		savePath = job.TargetPath
 	}
 
-	// 3. Hand it to the target, stopped, pointing at the files.
-	e.setState(job, i, StateAdding)
-	opts := client.AddOptions{SavePath: savePath, Label: t.Label, Tags: t.Tags}
-	if err := e.call(ctx, func(ctx context.Context) error { return dst.AddStopped(ctx, data, opts) }); err != nil {
-		removeCopies()
-		return fmt.Errorf("the target client did not accept the torrent: %w", err)
+	// 3. Hand it to the target, stopped, pointing at the files, unless the
+	// target has it that way already.
+	dstHash := "" // the ID the target uses, once it is known
+	if adopt {
+		dstHash = thereHash
+		e.update(job, i, func(it *Item) { it.TargetHash, it.Adopted = dstHash, true })
+	} else {
+		e.setState(job, i, StateAdding)
+		opts := client.AddOptions{SavePath: savePath, Label: t.Label, Tags: t.Tags}
+		if err := e.call(ctx, func(ctx context.Context) error { return dst.AddStopped(ctx, data, opts) }); err != nil {
+			removeCopies()
+			return fmt.Errorf("the target client did not accept the torrent: %w", err)
+		}
 	}
 
 	// From here on the target has the torrent. Roll it back on any failure
-	// or cancellation, using a context that outlives the cancelled one.
-	// dstHash is the ID the target uses, once it is known.
-	dstHash := ""
+	// or cancellation, using a context that outlives the cancelled one. A
+	// copy the target had before this move stays, stopped, as it was.
 	rollback := func(cause error) error {
+		if adopt {
+			return cause
+		}
 		clean := context.WithoutCancel(ctx)
 		removed := false
 		defer func() {
@@ -608,13 +647,16 @@ func (e *Engine) moveOne(ctx context.Context, job *Job, i int, g *groups) error 
 		return cause
 	}
 
-	// 4. Let the target hash the files, and require every piece.
+	// 4. Let the target hash the files, and require every piece. A copy it
+	// had already is checked all the same: it may be older than the files.
 	e.setState(job, i, StateChecking)
-	dstHash, err = e.appear(ctx, dst, ids)
-	if err != nil {
-		return rollback(err)
+	if !adopt {
+		dstHash, err = e.appear(ctx, dst, ids)
+		if err != nil {
+			return rollback(err)
+		}
+		e.update(job, i, func(it *Item) { it.TargetHash = dstHash })
 	}
-	e.update(job, i, func(it *Item) { it.TargetHash = dstHash })
 	checked, err := e.check(ctx, job, i, dst, dstHash)
 	if err != nil {
 		return rollback(err)
@@ -724,7 +766,9 @@ func (e *Engine) decideDelete(ctx context.Context, job *Job, i int, g *groups, k
 		note(0, 0, err.Error(), NoteUnchecked)
 		return
 	}
-	later, outsiders := g.classify(job, i, sh, t, key)
+	// Torrents in the target client that use the old files keep them too.
+	later, outsiders, companions := g.classify(job, i, sh, t, key)
+	outsiders += len(companions)
 	switch {
 	case outsiders > 0:
 		note(outsiders, outsiders, "", NoteShared)
@@ -746,7 +790,7 @@ func (e *Engine) moveFiles(ctx context.Context, job *Job, i int, g *groups, srcI
 		e.finish(job, g, key, NoteNotMovedUnchecked, 0, err.Error())
 		return nil
 	}
-	later, outsiders := g.classify(job, i, sh, t, key)
+	later, outsiders, companions := g.classify(job, i, sh, t, key)
 	switch {
 	case outsiders > 0:
 		e.update(job, i, func(it *Item) { it.Note, it.Shared = NoteNotMovedShared, outsiders })
@@ -759,11 +803,20 @@ func (e *Engine) moveFiles(ctx context.Context, job *Job, i int, g *groups, srcI
 	}
 
 	// The last of its group, or alone. Stop the others while the files move
-	// out from under them, then point them at the new folder.
+	// out from under them, then point them at the new folder: the group's
+	// members, and the torrents the target client already had on the same
+	// files (a cross-seed moved by an earlier job).
 	waiting := g.take(key)
-	var others []string
+	var others, restart []string
 	for _, k := range waiting {
 		others = append(others, job.Items[k].TargetHash)
+	}
+	restart = append(restart, others...)
+	for _, c := range companions {
+		others = append(others, c.hash)
+		if c.running() {
+			restart = append(restart, c.hash)
+		}
 	}
 	if len(others) > 0 {
 		_ = e.call(ctx, func(ctx context.Context) error { return dstClient.Pause(ctx, others) })
@@ -777,18 +830,32 @@ func (e *Engine) moveFiles(ctx context.Context, job *Job, i int, g *groups, srcI
 	err = e.relocate(ctx, dst, dstHash, job.NewPath)
 	stopWatch()
 	if err != nil {
-		if len(others) > 0 {
-			_ = e.call(ctx, func(ctx context.Context) error { return dstClient.Resume(ctx, others) })
-			for _, k := range waiting {
-				e.update(job, k, func(it *Item) { it.Note = NoteNotMovedGroup })
-			}
+		if len(restart) > 0 {
+			_ = e.call(ctx, func(ctx context.Context) error { return dstClient.Resume(ctx, restart) })
+		}
+		for _, k := range waiting {
+			e.update(job, k, func(it *Item) { it.Note = NoteNotMovedGroup })
 		}
 		return fail(CodeMoveFailed, "the target client has taken over, but moving the files to %s failed: %v", job.NewPath, err)
 	}
 	for _, k := range waiting {
 		e.repoint(ctx, job, k, dst, dstClient, job.NewPath)
 	}
+	var stuck []string
+	for _, c := range companions {
+		e.update(job, i, func(it *Item) { it.State, it.Progress = StateFollowing, 0 })
+		err := e.follow(ctx, dst, dstClient, c, job.NewPath, func(p float64) { e.update(job, i, func(it *Item) { it.Progress = p }) })
+		if err != nil {
+			stuck = append(stuck, fmt.Sprintf("%s: %v", c.hash, err))
+			continue
+		}
+		e.update(job, i, func(it *Item) { it.Followed++ })
+	}
+	e.update(job, i, func(it *Item) { it.Progress = 1 })
 	e.leftBehind(ctx, job, i, srcInst, t.SavePath, layout, job.NewPath)
+	if len(stuck) > 0 {
+		return fail(CodeFollowFailed, "the files were moved to %s, but %d other torrent(s) in the target client that use them could not be pointed there and are stopped (%s)", job.NewPath, len(stuck), strings.Join(stuck, "; "))
+	}
 	return nil
 }
 

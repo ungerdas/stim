@@ -173,6 +173,7 @@ export type TransferState =
   | 'checking'
   | 'removing'
   | 'moving'
+  | 'following'
   | 'done'
   | 'failed'
   | 'cancelled';
@@ -207,6 +208,10 @@ export interface TransferItem {
   /** With the old-files notes: where the old files are, and why they stay. */
   oldPath?: string;
   oldWhy?: 'differ' | 'shared' | 'linked' | 'unchecked' | 'folder-stays';
+  /** The target had a stopped copy on the same files, and Stim used it. */
+  adopted?: boolean;
+  /** Torrents the target already had on the same files, moved along. */
+  followed?: number;
 }
 
 export interface TransferJob {

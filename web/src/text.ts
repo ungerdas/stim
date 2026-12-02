@@ -48,6 +48,7 @@ export const transferStateLabel: Record<TransferState, string> = {
   checking: 'Sjekker filer',
   removing: 'Fjerner fra kilden',
   moving: 'Flytter filer',
+  following: 'Sjekker de andre',
   done: 'Ferdig',
   failed: 'Feilet',
   cancelled: 'Avbrutt',
@@ -67,6 +68,8 @@ const transferProblems: Record<string, string> = {
   'source-not-removed':
     'Målklienten har tatt over, men torrenten ble ikke fjernet fra kilden. Fjern den der selv, uten å slette data.',
   'move-failed': 'Målklienten har tatt over, men filene ble ikke flyttet til den nye mappen.',
+  'follow-failed':
+    'Filene er flyttet til den nye mappen, men en annen torrent i målklienten som bruker dem, ble ikke flyttet etter. Den står stoppet. Flytt den til den nye mappen i klienten, og sjekk filene.',
   'host-key-changed': 'Serverens SSH-nøkkel er endret siden sist. Sjekk den under Endre på kildeklienten.',
   'ssh-failed': 'SSH-tilkoblingen til serveren feilet.',
   'ssh-not-ready': 'SSH-tilgang mangler eller er ikke testet og lagret. Sett den opp under Endre på klienten.',
@@ -127,6 +130,20 @@ export function transferNote(item: TransferItem): string | null {
     default:
       return null;
   }
+}
+
+/** What else happened to a finished item: a copy the target had already was
+ * used, or torrents there on the same files were moved along. */
+export function transferExtras(item: TransferItem, target: string): string[] {
+  const out: string[] = [];
+  if (item.adopted) out.push(`Brukte den stoppede kopien som lå i ${target} fra før.`);
+  const n = item.followed ?? 0;
+  if (n > 0) {
+    out.push(
+      `${n === 1 ? 'Én torrent' : `${n} torrenter`} til i ${target} som bruker de samme filene, ble flyttet med.`,
+    );
+  }
+  return out;
 }
 
 /** A failed transfer item in plain words, with the technical detail apart. */

@@ -310,7 +310,7 @@ func (e *Engine) sharers(ctx context.Context, srcInst store.Instance, t client.T
 				continue
 			}
 			if o.SavePath != "" && overlaps(path.Join(o.SavePath, o.Name), ours) {
-				out = append(out, sharer{instanceID: id, hash: o.Hash, savePath: o.SavePath, name: o.Name})
+				out = append(out, sharer{instanceID: id, hash: o.Hash, savePath: o.SavePath, name: o.Name, state: o.State, progress: o.Progress})
 			}
 		}
 	}

@@ -105,7 +105,45 @@ export function MoveDialog({
         online.has(t.instanceId) &&
         chosenFiles.has(filesKey(t)),
     );
-    const movable = withSiblings ? [...chosen, ...siblings] : chosen;
+    const wanted = withSiblings ? [...chosen, ...siblings] : chosen;
+
+    // The target may have some of them already. A stopped copy on the same
+    // files, on the same server, is what a move cut off half-way leaves:
+    // Stim checks it and uses it. Any other copy stays as it is.
+    const idsOf = (t: Torrent) =>
+      [t.hash, t.altHash].filter((h): h is string => Boolean(h)).map((h) => h.toLowerCase());
+    const copyOf = (t: Torrent) => {
+      const mine = idsOf(t);
+      return allTorrents.find((o) => o.instanceId === targetId && idsOf(o).some((h) => mine.includes(h)));
+    };
+    const targetServer = cfg(targetId)?.server ?? '';
+    const folder = (t: Torrent) => t.savePath.replace(/\/+$/, '');
+    const adopted: Torrent[] = [];
+    const already: Torrent[] = [];
+    for (const t of wanted) {
+      const copy = copyOf(t);
+      if (!copy) continue;
+      const usable =
+        mode === 'same' &&
+        copy.state === 'paused' &&
+        copy.name === t.name &&
+        folder(copy) === folder(t) &&
+        (cfg(t.instanceId)?.server ?? '') === targetServer;
+      (usable ? adopted : already).push(t);
+    }
+    const movable = wanted.filter((t) => !already.includes(t));
+
+    // Torrents the target has on the same files follow them to a new folder.
+    const movableKeys = new Set(movable.map(filesKey));
+    const movableIds = new Set(movable.flatMap(idsOf));
+    const followers = allTorrents.filter(
+      (o) =>
+        o.instanceId === targetId &&
+        !idsOf(o).some((h) => movableIds.has(h)) &&
+        o.progress >= 1 &&
+        ['seeding', 'paused', 'queued'].includes(o.state) &&
+        movableKeys.has(filesKey(o)),
+    );
 
     const sourceIds = [...new Set(movable.map((t) => t.instanceId))];
     // Clients whose API cannot hand out .torrent files need SSH to be moved from at all.
@@ -116,7 +154,6 @@ export function MoveDialog({
       const sshReady = Boolean(c?.sshHost && (c.torrentDir || !kind?.torrentDirHint));
       return kind?.ssh === 'required' && !sshReady;
     });
-    const targetServer = cfg(targetId)?.server ?? '';
     const otherServer = sourceIds.filter((id) => {
       const s = cfg(id)?.server ?? '';
       return s !== '' && targetServer !== '' && s !== targetServer;
@@ -125,8 +162,22 @@ export function MoveDialog({
     // Cross-seeds share their files, so those are copied once.
     const unique = new Map(movable.map((t) => [filesKey(t), t.size]));
     const size = [...unique.values()].reduce((sum, n) => sum + n, 0);
-    return { onTarget, incomplete, chosen, siblings, movable, sourceIds, needsSSH, otherServer, paths, size };
-  }, [torrents, allTorrents, targetId, instances, configs, kinds, withSiblings]);
+    return {
+      onTarget,
+      incomplete,
+      chosen,
+      siblings,
+      movable,
+      adopted,
+      already,
+      followers,
+      sourceIds,
+      needsSSH,
+      otherServer,
+      paths,
+      size,
+    };
+  }, [torrents, allTorrents, targetId, instances, configs, kinds, withSiblings, mode]);
 
   const copying = mode === 'copy';
   const targetConfig = configOf(targetId);
@@ -248,17 +299,30 @@ export function MoveDialog({
             </div>
           </fieldset>
 
-          {targetId && (plan.onTarget.length > 0 || plan.incomplete.length > 0) && (
+          {targetId && (plan.onTarget.length + plan.already.length > 0 || plan.incomplete.length > 0) && (
             <p className="hint">
               Hoppes over:{' '}
               {[
-                plan.onTarget.length > 0 && `${plural(plan.onTarget.length, 'ligger', 'ligger')} allerede der`,
+                plan.onTarget.length + plan.already.length > 0 &&
+                  `${plural(plan.onTarget.length + plan.already.length, 'ligger', 'ligger')} allerede der`,
                 plan.incomplete.length > 0 &&
                   `${plural(plan.incomplete.length, 'er', 'er')} ikke ferdig nedlastet`,
               ]
                 .filter(Boolean)
                 .join(', ')}
               .
+            </p>
+          )}
+
+          {targetId && plan.adopted.length > 0 && (
+            <p className="hint">
+              {nameOf(targetId)} har allerede{' '}
+              {plan.adopted.length > 1
+                ? `stoppede kopier av ${count(plan.adopted.length)} av dem`
+                : plan.movable.length > 1
+                  ? 'en stoppet kopi av én av dem'
+                  : 'en stoppet kopi av torrenten'}
+              , på de samme filene. Stim sjekker {plan.adopted.length > 1 ? 'kopiene og bruker dem' : 'kopien og bruker den'}.
             </p>
           )}
 
@@ -422,6 +486,8 @@ export function MoveDialog({
                   />
                   <span className="hint">
                     {plan.paths.length > 0 && `Ligger nå i ${plan.paths.slice(0, 3).join(', ')}. `}
+                    {plan.followers.length > 0 &&
+                      `${plan.followers.length === 1 ? 'Én torrent' : `${count(plan.followers.length)} torrenter`} til i ${nameOf(targetId)} bruker de samme filene og flyttes med. `}
                     Bruker andre torrenter som ikke flyttes med, de samme filene, blir filene liggende der de er.
                   </span>
                 </label>

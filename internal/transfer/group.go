@@ -18,6 +18,8 @@ import (
 // sharer is another torrent using some of the moved torrent's files.
 type sharer struct {
 	instanceID, hash, savePath, name string
+	state                            client.State
+	progress                         float64
 }
 
 // identical reports whether the sharer uses exactly the same files, as
@@ -25,6 +27,19 @@ type sharer struct {
 func (s sharer) identical(t client.Torrent) bool {
 	return samePath(s.savePath, t.SavePath) && s.name == t.Name
 }
+
+// canFollow reports whether the sharer can be pointed at the files once
+// they have moved: complete, and not busy with them.
+func (s sharer) canFollow() bool {
+	switch s.state {
+	case client.StateSeeding, client.StatePaused, client.StateQueued:
+		return s.progress >= 1
+	}
+	return false
+}
+
+// running reports whether the sharer is to be started again afterwards.
+func (s sharer) running() bool { return s.state != client.StatePaused }
 
 // groups tracks the items of one job that wait for the rest of their group.
 type groups struct {
@@ -38,10 +53,11 @@ func groupKey(inst store.Instance, t client.Torrent) string {
 }
 
 // classify splits the sharers of item i into torrents later in this job with
-// the same files (the group still to come) and everything else (outsiders,
-// whose files must stay). Group members already handled and waiting in the
-// target client are neither.
-func (g *groups) classify(job *Job, i int, sh []sharer, t client.Torrent, key string) (later, outsiders int) {
+// the same files (the group still to come), torrents in the target client
+// with the same files that can follow them to a new folder (companions),
+// and everything else (outsiders, whose files must stay). Group members
+// already handled and waiting in the target client are none of these.
+func (g *groups) classify(job *Job, i int, sh []sharer, t client.Torrent, key string) (later, outsiders int, companions []sharer) {
 	for _, s := range sh {
 		if s.identical(t) {
 			if laterItem(job, i, s) {
@@ -51,10 +67,14 @@ func (g *groups) classify(job *Job, i int, sh []sharer, t client.Torrent, key st
 			if g.isWaiting(job, key, s) {
 				continue
 			}
+			if s.instanceID == job.TargetID && s.canFollow() {
+				companions = append(companions, s)
+				continue
+			}
 		}
 		outsiders++
 	}
-	return later, outsiders
+	return later, outsiders, companions
 }
 
 func laterItem(job *Job, i int, s sharer) bool {
@@ -106,6 +126,25 @@ func (e *Engine) finishAll(job *Job, g *groups) {
 	for key := range g.waiting {
 		e.finish(job, g, key, note, 0, "")
 	}
+}
+
+// follow points a companion (see classify) at the folder the files were
+// just moved to, as repoint does for group members: the client is pointed
+// there, checks the files, and starts the torrent again if it was running.
+// progress reports the check.
+func (e *Engine) follow(ctx context.Context, dst client.Transferer, dstClient client.Client, s sharer, newPath string, progress func(float64)) error {
+	err := e.relocate(ctx, dst, s.hash, newPath)
+	if err == nil {
+		var t client.Torrent
+		t, err = e.checkFiles(ctx, dst, s.hash, progress)
+		if err == nil && t.Progress < 1 {
+			err = fmt.Errorf("it found only %.1f %% of the data there", t.Progress*100)
+		}
+	}
+	if err == nil && s.running() {
+		err = e.call(ctx, func(ctx context.Context) error { return dstClient.Resume(ctx, []string{s.hash}) })
+	}
+	return err
 }
 
 // repoint makes a waiting group member in the target client use the files

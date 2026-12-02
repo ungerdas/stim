@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { InstanceStatus, TransferItem, TransferJob } from '../types';
 import { count, eta, percent, rate } from '../format';
-import { transferNote, transferProblem, transferStateLabel } from '../text';
+import { transferExtras, transferNote, transferProblem, transferStateLabel } from '../text';
 
 interface Props {
   jobs: TransferJob[];
@@ -31,6 +31,10 @@ function itemProgress(item: TransferItem, copyFiles: boolean, movesFiles: boolea
         return check * item.progress;
       case 'moving':
         return check + (1 - check) * copyShare(item);
+      case 'following':
+        // The files have moved; the target checks the torrents it already
+        // had on them.
+        return 0.9 + 0.1 * item.progress;
       default:
         return check;
     }
@@ -50,7 +54,7 @@ function itemProgress(item: TransferItem, copyFiles: boolean, movesFiles: boolea
 
 /** "kopierer filer 41,2 %, 38 MiB/s, 4 min igjen", or the state alone. Moving files to a new folder is measured the same way. */
 function stateDetail(item: TransferItem): string {
-  if (item.state === 'checking') return ` ${percent(item.progress)}`;
+  if (item.state === 'checking' || item.state === 'following') return ` ${percent(item.progress)}`;
   if ((item.state !== 'copying' && item.state !== 'moving') || !item.copyTotal) return '';
   const parts = [percent(copyShare(item))];
   const speed = rate(item.copyRate ?? 0);
@@ -94,7 +98,7 @@ function JobRow({ job, instances, colorOf, onCancel, onDismiss }: { job: Transfe
   const copyFiles = Boolean(job.copyFiles);
   const movesFiles = Boolean(job.newPath);
   const progress = job.items.reduce((sum, item) => sum + itemProgress(item, copyFiles, movesFiles), 0) / total;
-  const notes = job.items.filter((i) => i.state === 'done' && i.note).length;
+  const notes = job.items.filter((i) => i.state === 'done' && (i.note || i.adopted || (i.followed ?? 0) > 0)).length;
 
   const verb = job.removeFromSource ? 'Flytter' : 'Kopierer';
   const verbDone = job.removeFromSource ? 'Flyttet' : 'Kopierte';
@@ -159,7 +163,10 @@ function JobRow({ job, instances, colorOf, onCancel, onDismiss }: { job: Transfe
           )}
           {job.items.map((item) => {
             const problem = item.state === 'failed' ? transferProblem(item, copyFiles) : null;
-            const note = item.state === 'done' ? transferNote(item) : null;
+            const note =
+              item.state === 'done'
+                ? [transferNote(item), ...transferExtras(item, nameOf(job.targetId))].filter(Boolean).join(' ') || null
+                : null;
             return (
               <li key={`${item.sourceId}:${item.hash}`} className={`transfer-item state-${item.state}`}>
                 <span className="transfer-item-name" title={item.name}>

@@ -101,12 +101,23 @@ liggende, og «Finn filer uten torrent» (se under) kan ta dem senere.
 Finner ikke målklienten alle filene, eller du avbryter før steg 4, fjernes kopien fra målklienten igjen og
 kilden er urørt.
 
+Har målklienten torrenten fra før, flyttes den ikke, med ett unntak: en **stoppet kopi på de samme filene**,
+på samme server. Det er det en flytting som ble avbrutt underveis etterlater seg, for eksempel hvis Stim ble
+startet på nytt mens målklienten sjekket filene. Da hopper Stim over steg 2, lar målklienten sjekke kopien
+og fortsetter derfra. Feiler sjekken, står kopien stoppet som før: Stim fjerner aldri noe den ikke selv har
+lagt til. Dialogen sier fra om begge deler, og hopper over torrenter målklienten har på annen måte.
+
 ### Samme utgivelse på flere trackere
 
 Bruker andre torrenter nøyaktig de samme filene, for eksempel samme utgivelse på flere trackere, tilbyr
 dialogen å **ta dem med** (på som standard). Da flyttes de sammen, og filene flyttes eller kopieres bare én
 gang: den siste av dem flytter filene, og de andre pekes dit og sjekkes på nytt før de starter igjen. Ved
 flytting mellom servere slettes de gamle filene først når den siste har flyttet.
+
+Torrenter i **målklienten** som bruker de samme filene, for eksempel en utgave fra en annen tracker som ble
+flyttet dit tidligere, følger med når filene flyttes til en ny mappe: Stim stopper dem mens filene flyttes,
+peker dem til den nye mappen, lar klienten sjekke dem, og starter dem igjen hvis de var i gang. De må være
+ferdig nedlastet og ikke opptatt med noe annet.
 
 Tar du dem ikke med, flytter Stim bare torrenten du valgte, og de andre seeder videre som før. Filene blir
 da liggende der de er, også med «Flytt filene til en annen mappe» eller «Slett filene på den gamle

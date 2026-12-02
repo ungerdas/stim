@@ -70,6 +70,8 @@ type fake struct {
 	stopsChecked bool
 	seededAsIs   bool
 	rechecks     int
+	adds         int                // torrents added with AddStopped
+	findFor      map[string]float64 // what a recheck finds, per hash, over dataFound
 }
 
 func (f *fake) finishMove(hash, p string) {
@@ -85,7 +87,18 @@ func newFake() *fake { return &fake{torrents: map[string]client.Torrent{}, dataF
 func (f *fake) Kind() client.Kind                       { return "fake" }
 func (f *fake) Capabilities() client.Capabilities       { return client.Capabilities{} }
 func (f *fake) Version(context.Context) (string, error) { return "1", nil }
-func (f *fake) Pause(context.Context, []string) error   { return nil }
+
+func (f *fake) Pause(_ context.Context, hashes []string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, h := range hashes {
+		if t, ok := f.torrents[h]; ok {
+			t.State = client.StatePaused
+			f.torrents[h] = t
+		}
+	}
+	return nil
+}
 
 func (f *fake) Torrents(context.Context) ([]client.Torrent, error) {
 	f.mu.Lock()
@@ -130,6 +143,9 @@ func (f *fake) Torrent(_ context.Context, hash string) (client.Torrent, bool, er
 		f.checking--
 		if f.checking <= 0 {
 			t.State, t.Progress = client.StatePaused, f.dataFound
+			if p, ok := f.findFor[hash]; ok {
+				t.Progress = p
+			}
 			if f.onDisk {
 				t.Progress = 0
 				if b, err := os.ReadFile(filepath.Join(t.SavePath, t.Name)); err == nil && string(b) == "hello" {
@@ -158,6 +174,7 @@ func (f *fake) AddStopped(_ context.Context, data []byte, opts client.AddOptions
 	defer f.mu.Unlock()
 	h := tf.InfoHashes()[f.idIndex]
 	f.torrents[h] = client.Torrent{Hash: h, Name: "a.mkv", State: client.StatePaused, SavePath: opts.SavePath, Label: opts.Label}
+	f.adds++
 	return nil
 }
 
@@ -432,15 +449,16 @@ func TestTargetUsesOtherID(t *testing.T) {
 		t.Errorf("target hash %q, dst has %v, src has %v", it.TargetHash, dst.has(other), src.has(hash))
 	}
 
-	// A copy under the other ID counts as a duplicate.
-	e2, src2, dst2, _ := setup(t)
+	// A copy under the other ID counts as a duplicate (one in another
+	// folder: a stopped one on the same files is taken over, see
+	// TestAdoptsStoppedCopy).
+	e2, _, dst2, _ := setup(t)
 	dst2.idIndex = 1
-	_ = dst2.AddStopped(context.Background(), []byte(fileData), client.AddOptions{SavePath: "/data"})
+	_ = dst2.AddStopped(context.Background(), []byte(fileData), client.AddOptions{SavePath: "/elsewhere"})
 	job, _ = e2.Start(request(hash, false, ""))
 	if it := wait(t, e2, job.ID); it.Code != CodeDuplicate {
 		t.Errorf("want a duplicate, got %+v", it)
 	}
-	_ = src2
 }
 
 // When the data is missing, the rollback must remove the copy under the ID
