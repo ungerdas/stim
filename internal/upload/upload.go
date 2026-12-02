@@ -36,8 +36,10 @@ const (
 	CodeFromTL        = "from-tl"        // already a TorrentLeech torrent
 	CodeNoSSH         = "no-ssh"         // SSH to the client's server not set up and tested
 	CodeNoVideo       = "no-video"
-	CodeNotFound      = "not-found" // the files aren't where the client says, over SSH
-	CodeNoTMDB        = "no-tmdb"   // NBy requires it for films and TV
+	CodeNotFound      = "not-found"     // the files aren't where the client says, over SSH
+	CodeMissingFiles  = "missing-files" // a file of the torrent isn't there in full
+	CodeElsewhere     = "elsewhere"     // not under the torrent's own name in the save folder
+	CodeNoTMDB        = "no-tmdb"       // NBy requires it for films and TV
 	CodeMediaInfo     = "mediainfo"
 	CodeTooBig        = "too-big"              // NBy takes .torrent files up to 1 MiB
 	CodeRefused       = "refused"              // the site turned the upload down
@@ -169,23 +171,59 @@ func (g *gathered) close() {
 	}
 }
 
-// complete reports whether every file of the torrent is there over SSH
-// with its full size, where the new torrent will look for it. The torrent
-// it was made from has checked them, so the client need not hash them
-// again.
-func (g *gathered) complete() bool {
-	// The new torrent goes in the client's save folder under its own name;
-	// files that lie elsewhere (a renamed folder) are left to the check.
-	if contentRoot(g.t, g.layout) != path.Join(g.t.SavePath, g.layout.Name) {
-		return false
+// verify checks that every file of the torrent is there over SSH with its
+// full size, where the site's torrent will look for it: in the client's save
+// folder, under the torrent's own name. The torrent it was made from has
+// checked them, so the client can then take them as they are instead of
+// hashing them again.
+func (g *gathered) verify() error {
+	root, want := path.Clean(contentRoot(g.t, g.layout)), path.Clean(path.Join(g.t.SavePath, g.layout.Name))
+	if root != want {
+		return problem(CodeElsewhere, "the files are in %s, not in %s where a new torrent looks for them", root, want)
 	}
-	for i, rel := range g.layout.RelPaths() {
-		fi, err := g.sess.Stat(underRoot(g.sshRoot, g.layout, rel))
-		if err != nil || !fi.Mode().IsRegular() || fi.Size() != g.layout.Files[i].Length {
-			return false
+	rels := g.layout.RelPaths()
+	errs := make([]error, len(rels))
+	// Each look is a round trip to the server: several at once.
+	sem := make(chan struct{}, 16)
+	var wg sync.WaitGroup
+	for i, rel := range rels {
+		size := g.layout.Files[i].Length
+		if size == 0 {
+			continue // holds no data; some clients don't make it
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			p := underRoot(g.sshRoot, g.layout, rel)
+			fi, err := g.sess.Stat(p)
+			switch {
+			case err != nil:
+				errs[i] = problem(CodeMissingFiles, "%s is missing", path.Base(p))
+			case !fi.Mode().IsRegular() || fi.Size() != size:
+				errs[i] = problem(CodeMissingFiles, "%s is %d bytes, not %d", path.Base(p), fi.Size(), size)
+			}
+		}()
+	}
+	wg.Wait()
+	var first error
+	more := 0
+	for _, err := range errs {
+		switch {
+		case err == nil:
+		case first == nil:
+			first = err
+		default:
+			more++
 		}
 	}
-	return true
+	if more > 0 {
+		var p *Problem
+		errors.As(first, &p)
+		return problem(p.Code, "%v (and %d more)", p.Err, more)
+	}
+	return first
 }
 
 // nfoName is the NFO's file name, or "" when the release has none.
@@ -304,6 +342,9 @@ func (e *Engine) gather(ctx context.Context, r Ref) (*gathered, error) {
 		return nil, problem(CodeNotFound, "none of the video files are at %s over SSH", path.Dir(full(vids[0])))
 	}
 	g.video = full(g.videoRel)
+	if err := g.verify(); err != nil {
+		return nil, err
+	}
 	ok = true
 	return g, nil
 }

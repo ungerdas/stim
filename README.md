@@ -252,10 +252,11 @@ sidene kan tas i én omgang: Stim leser utgivelsen og lager MediaInfo én gang.
      og episode, anonymt hvis det er valgt. Stim henter så NBy-torrenten med passkeyen din.
    - **TorrentLeech** får torrenten, NFO-en (eller MediaInfo når utgivelsen ikke har noen), kategorien,
      «nonscene» og IMDb-ID for film. TorrentLeech endrer ikke torrenten, så Stim seeder den den sendte.
-   - legger sidens torrent til i samme klient, på de samme filene og med samme kategori eller etikett.
-     Ligger alle filene der med riktig størrelse, seeder den med en gang uten at klienten sjekker dem på nytt
-     (qBittorrents «skip hash check», Deluges seed mode); torrenten du har, har jo sjekket dem. Ellers, og i
-     Transmission og rTorrent, sjekker klienten filene først og seeder når de er hele.
+   - legger sidens torrent til i samme klient, på de samme filene og med samme kategori eller etikett, og
+     den seeder med en gang uten at klienten sjekker filene på nytt (qBittorrents «skip hash check», Deluges
+     seed mode); torrenten du har, har jo sjekket dem. Stim ber qBittorrent om ikke å stoppe den, uansett hva
+     «Stoppbetingelse for torrent» står på; med «Filer sjekket» der sjekker qBittorrent ellers alle filene
+     likevel. Transmission og rTorrent sjekker filene først og seeder når de er hele.
    - TorrentLeech kjenner ikke en ny torrent de første minuttene, og en klient som hører det, venter en halv
      time før den spør igjen. Stim ber derfor qBittorrent eller Deluge spørre trackeren på nytt hvert minutt i
      opptil 20 minutter, til TorrentLeech har registrert den, slik devine gjør. Panelet viser hvordan det går.
@@ -277,7 +278,9 @@ Og for TorrentLeech:
   eller *TV: Boxsets* for sesongpakker; engelske filmer *Movies: 4K*, *WEBRip*, *Bluray* osv. ut fra navnet.
 - **IMDb:** fra lenken i NFO-en, bare for film.
 
-Klienten må ha SSH satt opp (som for flytting mellom servere). En utgivelse uten NFO lastes opp til NBy uten.
+Klienten må ha SSH satt opp (som for flytting mellom servere). Stim ser etter at hver fil i torrenten ligger
+der over SSH med full størrelse før noe lastes opp: mangler en fil (valgt bort i klienten, for eksempel), står
+det i vinduet, og utgivelsen lastes ikke opp. En utgivelse uten NFO lastes opp til NBy uten.
 Stim sender ingen beskrivelse, skjermbilder eller tagger, slik devine heller ikke gjør.
 
 Ser klienten filene under en annen sti enn SSH-brukeren gjør (en klient i Docker som har nedlastingene i

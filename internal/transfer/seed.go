@@ -66,8 +66,23 @@ func (e *Engine) SeedExisting(ctx context.Context, instanceID string, data []byt
 		return "", err
 	}
 	if skip {
-		if e.seedingAsIs(ctx, dst, hash) {
+		// The client looks the files over without hashing them (qBittorrent's
+		// "checking resume data"), which may wait for other torrents' checks;
+		// let it finish, however long that takes.
+		t, err := e.waitChecked(ctx, dst, hash, func(float64) {})
+		if err != nil {
+			_ = e.call(ctx, func(ctx context.Context) error { return c.Pause(ctx, []string{hash}) })
+			return hash, err
+		}
+		if t.Progress >= 1 {
 			progress(1)
+			// A client set to stop torrents once their files are checked has
+			// stopped it: start it.
+			if t.State == client.StatePaused {
+				if err := e.call(ctx, func(ctx context.Context) error { return c.Resume(ctx, []string{hash}) }); err != nil {
+					return hash, fmt.Errorf("added, but the client would not start it: %w", err)
+				}
+			}
 			return hash, nil
 		}
 		// The client didn't take the files as complete after all: stop it,
@@ -87,29 +102,4 @@ func (e *Engine) SeedExisting(ctx context.Context, instanceID string, data []byt
 		return hash, fmt.Errorf("checked, but the client would not start it: %w", err)
 	}
 	return hash, nil
-}
-
-// seedAsIsPolls is how long a client gets to take a torrent's files as
-// complete: it looks over them (qBittorrent's "checking resume data") but
-// doesn't hash them.
-const seedAsIsPolls = 20
-
-// seedingAsIs reports whether a torrent added with AddSeeding shows up as
-// complete and running.
-func (e *Engine) seedingAsIs(ctx context.Context, dst client.Transferer, hash string) bool {
-	for i := 0; i < seedAsIsPolls; i++ {
-		t, found, err := e.lookupTorrent(ctx, dst, hash)
-		if err == nil && found {
-			switch {
-			case t.State == client.StateError:
-				return false
-			case t.Progress >= 1 && t.State != client.StateChecking && t.State != client.StatePaused:
-				return true
-			}
-		}
-		if e.sleep(ctx) != nil {
-			return false
-		}
-	}
-	return false
 }

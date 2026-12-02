@@ -96,6 +96,9 @@ func (c *Client) add(ctx context.Context, torrentFile []byte, opts client.AddOpt
 	}
 	if seeding {
 		fields["stopped"], fields["paused"], fields["skip_checking"] = "false", "false", "true"
+		// Not stopped once the files are looked over, whatever the
+		// "Torrent stop condition" setting says (qBittorrent 4.5 and later).
+		fields["stopCondition"] = "None"
 	}
 	if opts.Label != "" {
 		fields["category"] = opts.Label

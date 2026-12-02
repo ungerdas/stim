@@ -86,3 +86,24 @@ func TestSeedExistingSkipCheck(t *testing.T) {
 		}
 	}
 }
+
+// A client set to stop torrents once their files are checked takes them as
+// complete and stops the torrent: Stim starts it, and checks nothing.
+func TestSeedExistingStopCondition(t *testing.T) {
+	ctx := context.Background()
+	e, _, dst, hash := setup(t)
+	dst.canSkip, dst.stopsChecked = true, true
+	data, _ := e.TorrentFile(ctx, "src", hash)
+	tf, _ := torrentfile.Parse(data)
+	copyFor, _ := tf.ForSite("TorrentLeech.org", "Stim", time.Now())
+	got, err := e.SeedExisting(ctx, "dst", copyFor, client.AddOptions{SavePath: "/data", SkipCheck: true}, func(float64) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	added, _, _ := dst.Torrent(ctx, got)
+	dst.mu.Lock()
+	defer dst.mu.Unlock()
+	if added.State != client.StateSeeding || dst.rechecks != 0 {
+		t.Errorf("%+v after %d checks", added, dst.rechecks)
+	}
+}

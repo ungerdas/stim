@@ -380,6 +380,8 @@ export type UploadProblem =
   | 'no-ssh'
   | 'no-video'
   | 'not-found'
+  | 'missing-files'
+  | 'elsewhere'
   | 'no-tmdb'
   | 'mediainfo'
   | 'too-big'

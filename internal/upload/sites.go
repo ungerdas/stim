@@ -23,7 +23,8 @@ func (e *Engine) seed(ctx context.Context, job *Job, i int, g *gathered, data []
 	name := siteNames[site]
 	e.update(job, i, func(it *Item) { it.State = StateChecking })
 	hash, err := e.torrents.SeedExisting(ctx, g.ref.InstanceID, data,
-		client.AddOptions{SavePath: g.t.SavePath, Label: g.t.Label, SkipCheck: g.complete()},
+		// gather has seen every file there in full.
+		client.AddOptions{SavePath: g.t.SavePath, Label: g.t.Label, SkipCheck: true},
 		func(p float64) { e.update(job, i, func(it *Item) { it.Progress = p }) })
 	if hash != "" {
 		e.update(job, i, func(it *Item) { it.NewHash = hash })

@@ -209,6 +209,16 @@ export function uploadProblem(
       const at = /not at (.+) over SSH/.exec(detail)?.[1];
       return `Fant ikke filene over SSH. ${client || 'Klienten'} sier de ligger i ${at ?? 'en mappe'}, men der er de ikke, og Stim fant dem ikke andre steder i hjemmemappen heller.`;
     }
+    case 'missing-files': {
+      const more = /\(and (\d+) more\)/.exec(detail)?.[1];
+      const also = more ? ` og ${more} til` : '';
+      const missing = /^(.+?) is missing/.exec(detail)?.[1];
+      if (missing) return `${missing}${also} mangler over SSH. Er noe valgt bort i klienten? Stim laster bare opp utgivelser som er hele.`;
+      const short = /^(.+?) is \d+ bytes/.exec(detail)?.[1];
+      return `${short ?? 'En fil'}${also} har ikke full størrelse over SSH. Stim laster bare opp utgivelser som er hele.`;
+    }
+    case 'elsewhere':
+      return 'Filene ligger ikke i en mappe med torrentens navn (omdøpt i klienten, eller lagt til uten egen mappe), så torrenten til siden ville ikke funnet dem.';
     case 'no-tmdb':
       return /no NFO/.test(detail)
         ? 'Ingen NFO, så den lastes opp uten. NBy krever TMDB-ID for film og TV.'

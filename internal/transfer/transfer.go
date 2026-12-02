@@ -929,6 +929,13 @@ func (e *Engine) checkFiles(ctx context.Context, dst client.Transferer, hash str
 	if err := e.call(ctx, func(ctx context.Context) error { return dst.Recheck(ctx, hash) }); err != nil {
 		return client.Torrent{}, fmt.Errorf("the target client would not check the files: %w", err)
 	}
+	return e.waitChecked(ctx, dst, hash, progress)
+}
+
+// waitChecked waits until the client is done looking at the torrent's
+// files, whether Stim asked for a check or the client does one itself, and
+// returns the torrent as it then stands.
+func (e *Engine) waitChecked(ctx context.Context, dst client.Transferer, hash string, progress func(float64)) (client.Torrent, error) {
 
 	// The client reports "checking" shortly after the call and for as long
 	// as the check runs or waits its turn. It is finished once the state

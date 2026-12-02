@@ -36,10 +36,16 @@ func bstr(s string) string { return strconv.Itoa(len(s)) + ":" + s }
 
 // original makes the .torrent another site gave: passkey in the announce
 // URL and that site's source.
-func original() (data []byte, hash string) {
+func original() (data []byte, hash string) { return originalOf(true) }
+
+// originalOf is the release's torrent, with or without its NFO.
+func originalOf(withNFO bool) (data []byte, hash string) {
+	nfo := "d6:lengthi" + strconv.Itoa(len(nfoText)) + "e4:pathl" + bstr(release+".nfo") + "ee"
+	if !withNFO {
+		nfo = ""
+	}
 	info := "d5:filesl" +
-		"d6:lengthi100e4:pathl" + bstr("Show.S01E01.NORWEGiAN.1080p.TV2.WEB-DL.H.264-NORViNE.mkv") + "ee" +
-		"d6:lengthi" + strconv.Itoa(len(nfoText)) + "e4:pathl" + bstr(release+".nfo") + "ee" +
+		"d6:lengthi100e4:pathl" + bstr("Show.S01E01.NORWEGiAN.1080p.TV2.WEB-DL.H.264-NORViNE.mkv") + "ee" + nfo +
 		"e4:name" + bstr(release) + "12:piece lengthi16384e6:pieces20:ABCDEFGHIJKLMNOPQRST7:privatei1e6:source7:NorBitse"
 	sum := sha1.Sum([]byte(info))
 	return []byte("d8:announce" + bstr("https://norbits.example/announce?passkey=SECRET") + "4:info" + info + "e"), hex.EncodeToString(sum[:])
@@ -367,8 +373,14 @@ func TestCorrections(t *testing.T) {
 // person gives.
 func TestNoNFO(t *testing.T) {
 	v := setup(t)
-	_ = os.Remove(filepath.Join(v.dir, "qbit", release, release+".nfo"))
-	ref := Ref{InstanceID: "qb", Hash: v.hash}
+	data, hash := originalOf(false)
+	v.torrents.orig = data
+	v.c.mu.Lock()
+	tt := v.c.torrents[v.hash]
+	tt.Hash = hash
+	v.c.torrents[hash] = tt
+	v.c.mu.Unlock()
+	ref := Ref{InstanceID: "qb", Hash: hash}
 	p, _ := v.e.Previews(context.Background(), []Ref{ref})
 	if np := p[0].NBy; p[0].Problem != "" || p[0].NFO != "" || np.Problem != CodeNoTMDB || np.Detail != "the release has no NFO" || np.Description.Name != release {
 		t.Fatalf("preview %+v", p[0])
@@ -388,9 +400,9 @@ func TestNoNFO(t *testing.T) {
 	if _, sent := v.got["file:nfo"]; sent || v.got["tmdb"] != "331766" || v.got["imdb"] != "0" || v.got["name"] != release {
 		t.Errorf("sent %v", v.got)
 	}
-	// A file of the torrent is missing: the client checks.
-	if v.torrents.seeded[0].opts.SkipCheck {
-		t.Error("skipped the check with a file missing")
+	// Every file is there: seeded without a hash check.
+	if !v.torrents.seeded[0].opts.SkipCheck {
+		t.Error("the client was asked to check files known to be complete")
 	}
 }
 
@@ -458,24 +470,34 @@ func TestOnServer(t *testing.T) {
 	}
 }
 
-// The hash check is only skipped when every file is there in full, in the
-// folder the new torrent will use.
-func TestSkipCheckOnlyWhenComplete(t *testing.T) {
-	run := func(v *env) client.AddOptions {
-		t.Helper()
-		job, _ := v.e.Start(Request{Items: []RequestItem{{Ref: Ref{InstanceID: "qb", Hash: v.hash}}}})
-		if it := wait(t, v.e, job.ID).Items[0]; it.State != StateDone {
-			t.Fatalf("item %+v", it)
-		}
-		return v.torrents.seeded[len(v.torrents.seeded)-1].opts
-	}
+// Every file has to be there in full, where the site's torrent will look
+// for it: then it is seeded without a hash check, and otherwise nothing is
+// uploaded.
+func TestFilesVerified(t *testing.T) {
+	ctx := context.Background()
 	// A file shorter than in the torrent.
 	v := setup(t)
+	ref := []Ref{{InstanceID: "qb", Hash: v.hash}}
 	_ = os.WriteFile(filepath.Join(v.dir, "qbit", release, release+".nfo"), []byte(nfoText[:10]+nfoText[20:]), 0o644)
-	if run(v).SkipCheck {
-		t.Error("skipped with a file of the wrong size")
+	if p, _ := v.e.Previews(ctx, ref); p[0].Problem != CodeMissingFiles || !strings.Contains(p[0].Detail, "is 107 bytes, not 117") {
+		t.Errorf("wrong size: %+v", p[0])
 	}
-	// The client keeps the files in a renamed folder: the new torrent would
+	job, _ := v.e.Start(Request{Items: []RequestItem{{Ref: ref[0], Sites: []string{SiteNBy, SiteTL}}}})
+	for _, it := range wait(t, v.e, job.ID).Items {
+		if it.State != StateFailed || it.Code != CodeMissingFiles {
+			t.Errorf("item %+v", it)
+		}
+	}
+	if len(v.got) != 0 || len(v.gotTL) != 0 {
+		t.Error("uploaded an incomplete release")
+	}
+	// Missing.
+	_ = os.Remove(filepath.Join(v.dir, "qbit", release, release+".nfo"))
+	if p, _ := v.e.Previews(ctx, ref); p[0].Problem != CodeMissingFiles || !strings.Contains(p[0].Detail, release+".nfo is missing") {
+		t.Errorf("missing: %+v", p[0])
+	}
+
+	// The client keeps the files in a renamed folder: a new torrent would
 	// look under the torrent's own name.
 	v = setup(t)
 	_ = os.Rename(filepath.Join(v.dir, "qbit", release), filepath.Join(v.dir, "qbit", "Renamed"))
@@ -484,8 +506,8 @@ func TestSkipCheckOnlyWhenComplete(t *testing.T) {
 	tt.ContentPath = filepath.Join(v.dir, "qbit", "Renamed")
 	v.c.torrents[v.hash] = tt
 	v.c.mu.Unlock()
-	if run(v).SkipCheck {
-		t.Error("skipped with the files in a renamed folder")
+	if p, _ := v.e.Previews(ctx, []Ref{{InstanceID: "qb", Hash: v.hash}}); p[0].Problem != CodeElsewhere {
+		t.Errorf("renamed: %+v", p[0])
 	}
 }
 

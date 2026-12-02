@@ -64,10 +64,12 @@ type fake struct {
 	// "moving" until the test calls finishMove.
 	moving chan string
 	// canSkip makes AddSeeding take the files as complete, as qBittorrent
-	// does.
-	canSkip    bool
-	seededAsIs bool
-	rechecks   int
+	// does; stopsChecked makes it then stop the torrent, as qBittorrent
+	// does with the stop condition "Files checked".
+	canSkip      bool
+	stopsChecked bool
+	seededAsIs   bool
+	rechecks     int
 }
 
 func (f *fake) finishMove(hash, p string) {
@@ -172,6 +174,9 @@ func (f *fake) AddSeeding(_ context.Context, data []byte, opts client.AddOptions
 	t := client.Torrent{Hash: h, Name: "a.mkv", State: client.StateDownloading, SavePath: opts.SavePath, Label: opts.Label}
 	if f.canSkip {
 		t.State, t.Progress = client.StateSeeding, 1
+		if f.stopsChecked {
+			t.State = client.StatePaused
+		}
 	}
 	f.seededAsIs = f.canSkip
 	f.torrents[h] = t
