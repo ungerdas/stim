@@ -144,7 +144,7 @@ export const siteName: Record<import('./types').UploadSite, string> = {
 
 /** Labels for the steps of an upload. */
 export const uploadStateLabel: Record<import('./types').UploadState, string> = {
-  queued: 'Venter',
+  queued: 'Venter på tur',
   reading: 'Leser NFO',
   mediainfo: 'Lager MediaInfo',
   uploading: 'Laster opp',
