@@ -240,6 +240,8 @@ sidene kan tas i én omgang: Stim leser utgivelsen og lager MediaInfo én gang.
    vinduet hva den blir på hver side, og du kan krysse av eller fra per side: navnet på NBy (det kan du
    endre) og om NBy allerede har en torrent med samme navn eller andre utgivelser av samme episode, sesong
    eller film, og kategorien på TorrentLeech (den kan du bytte). Det som ikke kan lastes opp, står med grunnen.
+   En utgivelse du seeder som flere torrenter (cross-seed på flere trackere, eller i flere klienter), er én
+   linje og lastes opp én gang. Seeder du den fra NBy eller TorrentLeech allerede, står det at den ligger der.
 3. **Last opp** tar én torrent om gangen:
    - leser NFO-en og lager MediaInfo av videofilen over SSH (første episode i en sesongpakke). `mediainfo`
      leser bare de delene av filen den trenger.

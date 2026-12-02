@@ -1905,6 +1905,12 @@ body.is-resizing * {
   margin-top: 10px !important;
 }
 
+/* A site line that is only a sentence, level with the tick. */
+.upload-line,
+.upload-site .upload-main > .upload-problem:first-child {
+  padding-top: 9px;
+}
+
 .upload-tl {
   display: flex;
   align-items: center;

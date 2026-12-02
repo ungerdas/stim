@@ -73,6 +73,15 @@ function groupReleases(torrents: Torrent[]): Map<string, Torrent[]> {
   return out;
 }
 
+/**
+ * The torrents grouped into releases as the list groups them, each in the
+ * list's order, and the releases in the order of their first torrent.
+ */
+export function releaseGroups(torrents: Torrent[]): Torrent[][] {
+  const at = new Map(torrents.map((t, i) => [t, i]));
+  return [...groupReleases(torrents).values()].sort((a, b) => (at.get(a[0]) ?? 0) - (at.get(b[0]) ?? 0));
+}
+
 /** Keys of the torrents a row stands for, in display order. */
 export const rowKeys = (row: TableRow): string[] =>
   row.type === 'torrent' ? [torrentKey(row.torrent)] : row.release.members.map(torrentKey);

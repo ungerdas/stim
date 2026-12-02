@@ -10,6 +10,7 @@ import type {
   UploadSite,
 } from '../types';
 import { count } from '../format';
+import { releaseGroups } from '../releases';
 import { siteName, uploadProblem } from '../text';
 
 interface Props {
@@ -62,6 +63,31 @@ function nbySummary(d: NonNullable<UploadPreview['nby']>['description']): string
 }
 
 const keyOf = (p: { instanceId: string; hash: string }) => `${p.instanceId}:${p.hash}`;
+
+const fromNBy = (tracker: string) => /nordicbytes/i.test(tracker);
+const fromTL = (tracker: string) => /torrentleech|tleechreload/i.test(tracker);
+
+/**
+ * One release, seeded as one or more torrents (cross-seeds on several
+ * trackers, copies in several clients). It is uploaded once, from base: a
+ * torrent from neither site when there is one.
+ */
+interface Group {
+  base: Torrent;
+  members: Torrent[];
+  trackers: string[];
+  /** Seeded from NBy or TorrentLeech already: it is on that site. */
+  on: Record<UploadSite, boolean>;
+}
+
+function groupsOf(torrents: Torrent[]): Group[] {
+  return releaseGroups(torrents).map((members) => ({
+    base: members.find((t) => !fromNBy(t.tracker) && !fromTL(t.tracker)) ?? members[0],
+    members,
+    trackers: [...new Set(members.map((t) => t.tracker).filter(Boolean))],
+    on: { nby: members.some((t) => fromNBy(t.tracker)), tl: members.some((t) => fromTL(t.tracker)) },
+  }));
+}
 const lineOf = (key: string, site: UploadSite) => `${key}|${site}`;
 
 /** The sites picked last time, of those set up; all of them the first time. */
@@ -80,8 +106,14 @@ export function UploadDialog({ torrents, nby, tl, onClose, onOpenSettings, onSta
   const ref = useRef<HTMLDivElement>(null);
   // The list is refreshed every few seconds; look at the torrents that were
   // selected when the dialog opened, once.
-  const [refs] = useState(() => torrents.map((t) => ({ instanceId: t.instanceId, hash: t.hash })));
-  const [subtitle] = useState(() => (torrents.length === 1 ? torrents[0].name : `${count(torrents.length)} torrenter`));
+  // Several torrents of one release are one upload.
+  const [groups] = useState(() => groupsOf(torrents));
+  const [refs] = useState(() => groups.map((g) => ({ instanceId: g.base.instanceId, hash: g.base.hash })));
+  const groupOf = new Map(groups.map((g) => [keyOf(g.base), g]));
+  const [subtitle] = useState(() => {
+    const what = groups.length === 1 ? groups[0].base.name : `${count(groups.length)} utgivelser`;
+    return torrents.length > groups.length ? `${what} (${count(torrents.length)} torrenter)` : what;
+  });
   const on: Record<UploadSite, boolean> = { nby: nby?.hasApiKey === true, tl: tl?.hasPasskey === true };
   const configured = on.nby || on.tl;
   const [sites, setSites] = useState<Set<UploadSite>>(() => initialSites(on));
@@ -112,20 +144,12 @@ export function UploadDialog({ torrents, nby, tl, onClose, onOpenSettings, onSta
         if (stale) return;
         setPreviews(list);
         const lines = new Set<string>();
-        // Ticked: what can go as it is, isn't on NBy under the same name,
-        // and goes to a site once: the same release in two clients is ticked
-        // in the first.
-        const seen = new Set<string>();
-        const once = (p: UploadPreview, site: UploadSite) => {
-          const id = `${site}|${p.source}`;
-          if (seen.has(id)) return false;
-          seen.add(id);
-          return true;
-        };
+        // Ticked: what can go as it is, and isn't on the site already.
         for (const p of list) {
+          const on = groupOf.get(keyOf(p))?.on;
           if (p.problem) continue;
-          if (p.nby && !p.nby.problem && !p.nby.existing?.same && once(p, 'nby')) lines.add(lineOf(keyOf(p), 'nby'));
-          if (p.tl && !p.tl.problem && once(p, 'tl')) lines.add(lineOf(keyOf(p), 'tl'));
+          if (p.nby && !p.nby.problem && !p.nby.existing?.same && !on?.nby) lines.add(lineOf(keyOf(p), 'nby'));
+          if (p.tl && !p.tl.problem && !on?.tl) lines.add(lineOf(keyOf(p), 'tl'));
         }
         setPicked(lines);
         setNames(Object.fromEntries(list.filter((p) => p.nby).map((p) => [keyOf(p), p.nby!.description.name])));
@@ -143,7 +167,7 @@ export function UploadDialog({ torrents, nby, tl, onClose, onOpenSettings, onSta
   };
   /** Whether a torrent can go to a site as things stand. */
   const ready = (p: UploadPreview, site: UploadSite): boolean => {
-    if (p.problem || !sites.has(site)) return false;
+    if (p.problem || !sites.has(site) || groupOf.get(keyOf(p))?.on[site]) return false;
     if (site === 'tl') return !!p.tl && !p.tl.problem;
     if (!p.nby || (p.nby.problem && p.nby.problem !== 'no-tmdb')) return false;
     return tmdbOf(p) > 0 && (names[keyOf(p)] ?? '').trim() !== '';
@@ -241,14 +265,16 @@ export function UploadDialog({ torrents, nby, tl, onClose, onOpenSettings, onSta
             </fieldset>
           )}
 
-          {configured && !previews && !error && (
-            <p className="hint">Leser NFO, lager MediaInfo og ser etter dem på NBy …</p>
-          )}
+          {configured && !previews && !error && <p className="hint">Leser NFO-ene og lager MediaInfo …</p>}
 
           {previews && (
             <ul className="upload-list">
               {previews.map((p) => {
                 const key = keyOf(p);
+                const g = groupOf.get(key);
+                const already = (site: UploadSite) => (
+                  <p className="upload-meta upload-line">Ligger allerede på {siteName[site]}: du seeder den derfra.</p>
+                );
                 return (
                   <li key={key} className={`upload-row${p.problem ? ' is-blocked' : ''}`}>
                     <p className="upload-source" title={p.source}>
@@ -256,6 +282,7 @@ export function UploadDialog({ torrents, nby, tl, onClose, onOpenSettings, onSta
                     </p>
                     <p className="upload-meta">
                       {p.client && `fra ${p.client}`}
+                      {g && g.members.length > 1 && ` · ${count(g.members.length)} torrenter (${g.trackers.join(', ')})`}
                       {!p.problem && (p.nfo ? ` · ${p.nfo}` : ' · uten NFO')}
                     </p>
                     {p.problem && <p className="upload-problem">{uploadProblem(p.problem, p.detail, p.client)}</p>}
@@ -272,7 +299,9 @@ export function UploadDialog({ torrents, nby, tl, onClose, onOpenSettings, onSta
                         />
                         <span className="upload-site-name">NBy</span>
                         <div className="upload-main">
-                          {p.nby.problem && p.nby.problem !== 'no-tmdb' ? (
+                          {g?.on.nby ? (
+                            already('nby')
+                          ) : p.nby.problem && p.nby.problem !== 'no-tmdb' ? (
                             <p className="upload-problem">
                               {uploadProblem(p.nby.problem, p.nby.detail, p.client, 'nby')}
                             </p>
@@ -289,7 +318,7 @@ export function UploadDialog({ torrents, nby, tl, onClose, onOpenSettings, onSta
                               <p className="upload-meta">{nbySummary(p.nby.description)}</p>
                             </>
                           )}
-                          {p.nby.problem === 'no-tmdb' && (
+                          {p.nby.problem === 'no-tmdb' && !g?.on.nby && (
                             <label className="upload-tmdb">
                               <span>{uploadProblem(p.nby.problem, p.nby.detail)} TMDB-ID:</span>
                               <input
@@ -304,10 +333,10 @@ export function UploadDialog({ torrents, nby, tl, onClose, onOpenSettings, onSta
                               />
                             </label>
                           )}
-                          {p.nby.existing?.same && (
+                          {p.nby.existing?.same && !g?.on.nby && (
                             <p className="upload-problem">Ligger allerede på NBy med samme navn.</p>
                           )}
-                          {p.nby.existing?.similar && p.nby.existing.similar.length > 0 && (
+                          {!g?.on.nby && p.nby.existing?.similar && p.nby.existing.similar.length > 0 && (
                             <p className="upload-similar" title={p.nby.existing.similar.join('\n')}>
                               NBy har også: {p.nby.existing.similar.slice(0, 3).join(', ')}
                               {p.nby.existing.similar.length > 3 && ` og ${count(p.nby.existing.similar.length - 3)} til`}
@@ -329,7 +358,9 @@ export function UploadDialog({ torrents, nby, tl, onClose, onOpenSettings, onSta
                         />
                         <span className="upload-site-name">TL</span>
                         <div className="upload-main">
-                          {p.tl.problem ? (
+                          {g?.on.tl ? (
+                            already('tl')
+                          ) : p.tl.problem ? (
                             <p className="upload-problem">{uploadProblem(p.tl.problem, p.tl.detail, p.client, 'tl')}</p>
                           ) : (
                             <div className="upload-tl">
