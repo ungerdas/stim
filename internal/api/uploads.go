@@ -84,7 +84,39 @@ func (s *Server) testNBy(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "site": name})
 }
 
-func (s *Server) previewNBy(w http.ResponseWriter, r *http.Request) {
+// tlView is the TorrentLeech settings without the passkey.
+func tlView(cfg store.TL) map[string]any {
+	return map[string]any{"hasPasskey": cfg.Passkey != ""}
+}
+
+func (s *Server) tlSettings(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, tlView(s.store.TLSettings()))
+}
+
+// saveTLSettings: an empty passkey keeps the saved one, clearKey removes it.
+func (s *Server) saveTLSettings(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Passkey  string `json:"passkey"`
+		ClearKey bool   `json:"clearKey"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	cfg := s.store.TLSettings()
+	if k := strings.TrimSpace(in.Passkey); k != "" {
+		cfg.Passkey = k
+	}
+	if in.ClearKey {
+		cfg.Passkey = ""
+	}
+	if err := s.store.SetTLSettings(cfg); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, tlView(cfg))
+}
+
+func (s *Server) previewUpload(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Items []upload.Ref `json:"items"`
 	}

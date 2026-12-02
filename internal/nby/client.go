@@ -314,3 +314,16 @@ func stripQuery(err error) error {
 	}
 	return err
 }
+
+var downloadID = regexp.MustCompile(`/torrent/download/(\d+)\.`)
+
+// Page is where a torrent is on NBy, from the download link NBy gave for
+// it; "" when the link doesn't say. The page holds no secret, unlike the
+// link.
+func Page(base, link string) string {
+	m := downloadID.FindStringSubmatch(link)
+	if m == nil {
+		return ""
+	}
+	return strings.TrimRight(base, "/") + "/torrents/" + m[1]
+}

@@ -99,3 +99,24 @@ func TestVideo(t *testing.T) {
 	}
 	_ = bytes.MinRead
 }
+
+func TestAudioLanguage(t *testing.T) {
+	report := "General\nComplete name : a.mkv\nFormat : Matroska\n\nVideo\nID : 1\nLanguage : English\n\n" +
+		"Audio #1\nID : 2\nFormat : E-AC-3\nLanguage : Norwegian Bokmal\nDefault : Yes\n\n" +
+		"Audio #2\nID : 3\nLanguage : English\n\nText #1\nLanguage : Norwegian\n"
+	if got := AudioLanguage(report); got != "Norwegian Bokmal" || English(got) {
+		t.Errorf("got %q", got)
+	}
+	if got := AudioLanguage(strings.ReplaceAll(report, "\n", "\r\n")); got != "Norwegian Bokmal" {
+		t.Errorf("CRLF: %q", got)
+	}
+	if got := AudioLanguage("General\nFormat : Matroska\n\nAudio\nID : 2\nLanguage : English\n"); !English(got) {
+		t.Errorf("single audio: %q", got)
+	}
+	if got := AudioLanguage("General\nFormat : x\n\nAudio\nID : 2\n\nText\nLanguage : English\n"); got != "" {
+		t.Errorf("no language: %q", got)
+	}
+	if got := AudioLanguage("General\nFormat : x\n\nVideo\nLanguage : English\n"); got != "" {
+		t.Errorf("no audio: %q", got)
+	}
+}

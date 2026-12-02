@@ -1,13 +1,11 @@
-// Package upload puts torrents Stim's clients already seed on NBy: it
-// reads the release's NFO and makes a MediaInfo report over SSH, uploads a
-// copy of the .torrent made for NBy, and seeds NBy's copy in the same
-// client from the same files.
+// Package upload puts torrents Stim's clients already seed on other sites
+// (NBy, TorrentLeech): it reads the release's NFO and makes a MediaInfo
+// report over SSH, uploads a copy of the .torrent made for each site, and
+// seeds that site's torrent in the same client from the same files.
 package upload
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -23,25 +21,27 @@ import (
 	"github.com/ungerdas/stim/internal/nby"
 	"github.com/ungerdas/stim/internal/remotefiles"
 	"github.com/ungerdas/stim/internal/store"
+	"github.com/ungerdas/stim/internal/tl"
 	"github.com/ungerdas/stim/internal/torrentfile"
-	"github.com/ungerdas/stim/internal/transfer"
 )
 
 // Why an item can't be uploaded, for the web UI to explain.
 const (
-	CodeNotConfigured = "not-configured" // no API key
-	CodeAuth          = "auth"           // NBy refused the key
+	CodeNotConfigured = "not-configured" // no key for the site
+	CodeAuth          = "auth"           // the site refused the key
+	CodeBlocked       = "blocked"        // Cloudflare in front of the site said no
 	CodeCannotAdd     = "cannot-add"     // the client can't take torrents from Stim
 	CodeNotComplete   = "not-complete"   // not fully downloaded
 	CodeFromNBy       = "from-nby"       // already an NBy torrent
+	CodeFromTL        = "from-tl"        // already a TorrentLeech torrent
 	CodeNoSSH         = "no-ssh"         // SSH to the client's server not set up and tested
 	CodeNoVideo       = "no-video"
 	CodeNotFound      = "not-found" // the files aren't where the client says, over SSH
 	CodeNoTMDB        = "no-tmdb"   // NBy requires it for films and TV
 	CodeMediaInfo     = "mediainfo"
 	CodeTooBig        = "too-big"              // NBy takes .torrent files up to 1 MiB
-	CodeRefused       = "refused"              // NBy turned the upload down
-	CodeNotSeeding    = "uploaded-not-seeding" // on NBy, but not seeding here
+	CodeRefused       = "refused"              // the site turned the upload down
+	CodeNotSeeding    = "uploaded-not-seeding" // on the site, but not seeding here
 	CodeFailed        = "failed"
 )
 
@@ -66,11 +66,14 @@ func codeOf(err error) string {
 	switch {
 	case errors.As(err, &p):
 		return p.Code
-	case errors.Is(err, nby.ErrAuth):
+	case errors.Is(err, nby.ErrAuth), errors.Is(err, tl.ErrAuth):
 		return CodeAuth
+	case errors.Is(err, tl.ErrBlocked):
+		return CodeBlocked
 	}
 	var fe *nby.FieldError
-	if errors.As(err, &fe) {
+	var refused *tl.Refused
+	if errors.As(err, &fe) || errors.As(err, &refused) {
 		return CodeRefused
 	}
 	return CodeFailed
@@ -87,28 +90,40 @@ type Torrents interface {
 	SeedExisting(ctx context.Context, instanceID string, data []byte, opts client.AddOptions, progress func(float64)) (string, error)
 }
 
-// Settings hands out the NBy settings.
+// Settings hands out the sites' settings.
 type Settings interface {
 	NBySettings() store.NBy
+	TLSettings() store.TL
 }
 
-// Engine runs uploads, one item at a time per job.
+// Sites are where uploads go: the real sites, outside tests.
+type Sites struct {
+	NBy string
+	TL  string
+}
+
+// Engine runs uploads, one torrent at a time per job.
 type Engine struct {
 	clients  Clients
 	torrents Torrents
 	settings Settings
-	base     string // NBy's address; nby.BaseURL outside tests
+	sites    Sites
 
 	mu      sync.Mutex
 	jobs    []*Job
 	cancels map[string]context.CancelFunc
 	paths   map[string]pathMap // per client, when it sees the disk differently from SSH
+	reports map[string]report  // MediaInfo made lately, by torrent and file
+
+	// How Stim keeps at TorrentLeech until it has registered a new torrent.
+	followEvery, followFor time.Duration
 }
 
 // New makes an engine.
-func New(c Clients, t Torrents, s Settings, base string) *Engine {
-	return &Engine{clients: c, torrents: t, settings: s, base: base,
-		cancels: map[string]context.CancelFunc{}, paths: map[string]pathMap{}}
+func New(c Clients, t Torrents, s Settings, sites Sites) *Engine {
+	return &Engine{clients: c, torrents: t, settings: s, sites: sites,
+		cancels: map[string]context.CancelFunc{}, paths: map[string]pathMap{}, reports: map[string]report{},
+		followEvery: followEvery, followFor: followFor}
 }
 
 func (e *Engine) nby() (*nby.Client, error) {
@@ -116,16 +131,15 @@ func (e *Engine) nby() (*nby.Client, error) {
 	if set.APIKey == "" {
 		return nil, problem(CodeNotConfigured, "no NBy API key has been saved")
 	}
-	return nby.New(e.base, set.APIKey), nil
+	return nby.New(e.sites.NBy, set.APIKey), nil
 }
 
-// Check tries an API key against the site uploads go to, and returns the
-// site's name.
+// Check tries an NBy API key, and returns the site's name.
 func (e *Engine) Check(ctx context.Context, key string) (string, error) {
 	if key == "" {
 		return "", problem(CodeNotConfigured, "no NBy API key")
 	}
-	return nby.New(e.base, key).Check(ctx)
+	return nby.New(e.sites.NBy, key).Check(ctx)
 }
 
 // Ref is one torrent in one client.
@@ -136,6 +150,7 @@ type Ref struct {
 
 // gathered is what Stim knows about a torrent before uploading it.
 type gathered struct {
+	ref      Ref
 	inst     store.Instance
 	t        client.Torrent
 	tf       *torrentfile.File
@@ -189,7 +204,7 @@ func (g *gathered) noTMDB() string {
 	return "the NFO has no TMDB link"
 }
 
-// gather checks that a torrent can go to NBy and reads its .torrent, NFO
+// gather checks that a torrent can be uploaded and reads its .torrent, NFO
 // and which file the MediaInfo report is made from. The caller closes it.
 func (e *Engine) gather(ctx context.Context, r Ref) (*gathered, error) {
 	c, inst, ok := e.clients.Lookup(r.InstanceID)
@@ -207,12 +222,9 @@ func (e *Engine) gather(ctx context.Context, r Ref) (*gathered, error) {
 	if !found {
 		return nil, fmt.Errorf("%s no longer has this torrent", inst.Name)
 	}
-	g := &gathered{inst: inst, t: t}
+	g := &gathered{ref: r, inst: inst, t: t}
 	if t.Progress < 1 {
 		return nil, problem(CodeNotComplete, "the torrent is %.1f %% downloaded", t.Progress*100)
-	}
-	if strings.Contains(strings.ToLower(t.Tracker), "nordicbytes") {
-		return nil, problem(CodeFromNBy, "the torrent is already from NBy")
 	}
 	cfg := inst.SSHConfig()
 	if !cfg.Configured() || cfg.HostKey == "" {
@@ -350,365 +362,48 @@ func readSmall(s *remotefiles.Session, p string, limit int64) ([]byte, error) {
 	return b, nil
 }
 
-// Preview is what Stim found out about a torrent, for showing before the
-// upload. Problem is set when it can't be uploaded.
-type Preview struct {
-	Ref
-	Source      string          `json:"source"` // the torrent's name in the client
-	Client      string          `json:"client"`
-	Description nby.Description `json:"description"`
-	NFO         string          `json:"nfo,omitempty"`   // file name
-	Video       string          `json:"video,omitempty"` // file the MediaInfo comes from
-	Existing    *nby.Existing   `json:"existing,omitempty"`
-	Problem     string          `json:"problem,omitempty"`
-	Detail      string          `json:"detail,omitempty"`
+// isNBy tells whether a torrent's tracker is NBy's.
+func isNBy(tracker string) bool { return strings.Contains(strings.ToLower(tracker), "nordicbytes") }
+
+// report is a MediaInfo report and when it was made.
+type report struct {
+	text string
+	at   time.Time
 }
 
-// Previews looks at each torrent. It reads no video: the resolution comes
-// from the name until the upload reads MediaInfo.
-func (e *Engine) Previews(ctx context.Context, refs []Ref) ([]Preview, error) {
-	api, err := e.nby()
-	if err != nil {
-		return nil, err
-	}
-	norTitle := e.settings.NBySettings().NorTitle
-	out := make([]Preview, len(refs))
-	sem := make(chan struct{}, 4)
-	var wg sync.WaitGroup
-	for i, r := range refs {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			p := Preview{Ref: r}
-			if c, inst, ok := e.clients.Lookup(r.InstanceID); ok {
-				p.Client = inst.Name
-				if tr, ok := c.(client.Transferer); ok {
-					if t, found, err := tr.Torrent(ctx, r.Hash); err == nil && found {
-						p.Source = t.Name
-					}
-				}
-			}
-			g, err := e.gather(ctx, r)
-			if err != nil {
-				p.Problem, p.Detail = codeOf(err), err.Error()
-				if p.Source != "" {
-					p.Description = nby.Describe(p.Source, "", 0, 0, false, norTitle)
-				}
-				out[i] = p
-				return
-			}
-			defer g.close()
-			p.Source = g.t.Name
-			p.NFO = g.nfoName()
-			p.Video = path.Base(g.videoRel)
-			p.Description = nby.Describe(g.t.Name, string(g.nfo), 0, 0, false, norTitle)
-			if p.Description.TMDB == 0 {
-				p.Problem, p.Detail = CodeNoTMDB, g.noTMDB()
-			}
-			ex, err := api.Find(ctx, p.Description.Name)
-			switch {
-			case err == nil:
-				p.Existing = &ex
-			case errors.Is(err, nby.ErrAuth):
-				// The upload would be refused too.
-				p.Problem, p.Detail = CodeAuth, err.Error()
-			}
-			out[i] = p
-		}()
-	}
-	wg.Wait()
-	return out, nil
-}
+// reportFor is how long a MediaInfo report made for the preview is used
+// for the upload.
+const reportFor = 30 * time.Minute
 
-// Item states, in order.
-const (
-	StateQueued    = "queued"
-	StateReading   = "reading"   // NFO and .torrent
-	StateMediaInfo = "mediainfo" // reading the video for MediaInfo
-	StateUploading = "uploading"
-	StateFetching  = "fetching" // NBy's copy of the torrent
-	StateChecking  = "checking" // the client checks the files
-	StateDone      = "done"
-	StateFailed    = "failed"
-	StateCancelled = "cancelled"
-)
-
-// Changes are what the person corrected before uploading; nil keeps what
-// Stim works out.
-type Changes struct {
-	Name         *string `json:"name,omitempty"`
-	CategoryID   *int    `json:"categoryId,omitempty"`
-	TypeID       *int    `json:"typeId,omitempty"`
-	ResolutionID *int    `json:"resolutionId,omitempty"`
-	Season       *int    `json:"season,omitempty"`
-	Episode      *int    `json:"episode,omitempty"`
-	TMDB         *int    `json:"tmdb,omitempty"`
-	IMDB         *int    `json:"imdb,omitempty"`
-}
-
-// Request is what to upload.
-type Request struct {
-	Items []RequestItem `json:"items"`
-}
-
-// RequestItem is one torrent and its corrections.
-type RequestItem struct {
-	Ref
-	Changes Changes `json:"changes"`
-}
-
-// Item is one torrent in a job.
-type Item struct {
-	Ref
-	Source   string  `json:"source"`
-	Name     string  `json:"name"` // as on NBy, once known
-	Client   string  `json:"client"`
-	State    string  `json:"state"`
-	Progress float64 `json:"progress"` // of the check
-	Code     string  `json:"code,omitempty"`
-	Error    string  `json:"error,omitempty"`
-	NewHash  string  `json:"newHash,omitempty"`
-	changes  Changes
-}
-
-// Job is a set of uploads.
-type Job struct {
-	ID         string `json:"id"`
-	CreatedAt  int64  `json:"createdAt"`
-	FinishedAt int64  `json:"finishedAt,omitempty"`
-	Cancelling bool   `json:"cancelling,omitempty"`
-	Items      []Item `json:"items"`
-}
-
-// Start begins uploading in the background.
-func (e *Engine) Start(req Request) (Job, error) {
-	if len(req.Items) == 0 {
-		return Job{}, errors.New("nothing to upload")
-	}
-	if _, err := e.nby(); err != nil {
-		return Job{}, err
-	}
-	id := make([]byte, 6)
-	_, _ = rand.Read(id)
-	job := &Job{ID: hex.EncodeToString(id), CreatedAt: time.Now().UnixMilli()}
-	for _, it := range req.Items {
-		name := ""
-		if c, inst, ok := e.clients.Lookup(it.InstanceID); ok {
-			name = inst.Name
-			if tr, ok := c.(client.Transferer); ok {
-				if t, found, err := tr.Torrent(context.Background(), it.Hash); err == nil && found {
-					job.Items = append(job.Items, Item{Ref: it.Ref, Source: t.Name, Client: name, State: StateQueued, changes: it.Changes})
-					continue
-				}
-			}
-		}
-		job.Items = append(job.Items, Item{Ref: it.Ref, Source: it.Hash, Client: name, State: StateQueued, changes: it.Changes})
-	}
-	ctx, cancel := context.WithCancel(context.Background())
+// mediaInfo makes the MediaInfo report of the release's video, or hands out
+// the one made for the preview a moment ago.
+func (e *Engine) mediaInfo(ctx context.Context, r Ref, g *gathered) (string, error) {
+	key := r.InstanceID + "|" + r.Hash + "|" + g.video
 	e.mu.Lock()
-	e.jobs = append(e.jobs, job)
-	e.cancels[job.ID] = cancel
-	snapshot := copyJob(job)
+	c, ok := e.reports[key]
 	e.mu.Unlock()
-	go e.run(ctx, job)
-	return snapshot, nil
-}
-
-func copyJob(j *Job) Job {
-	c := *j
-	c.Items = append([]Item(nil), j.Items...)
-	return c
-}
-
-// Jobs lists the jobs, newest last.
-func (e *Engine) Jobs() []Job {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	// Newest first, as moves.
-	out := make([]Job, 0, len(e.jobs))
-	for i := len(e.jobs) - 1; i >= 0; i-- {
-		out = append(out, copyJob(e.jobs[i]))
+	if ok && time.Since(c.at) < reportFor {
+		return c.text, nil
 	}
-	return out
-}
-
-// Cancel stops a job after the item in progress. An item already sent to
-// NBy is seeded all the same.
-func (e *Engine) Cancel(id string) bool {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	for _, j := range e.jobs {
-		if j.ID == id && j.FinishedAt == 0 {
-			j.Cancelling = true
-			if c := e.cancels[id]; c != nil {
-				c()
-			}
-			return true
-		}
-	}
-	return false
-}
-
-// Dismiss forgets a finished job.
-func (e *Engine) Dismiss(id string) bool {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	for i, j := range e.jobs {
-		if j.ID == id && j.FinishedAt != 0 {
-			e.jobs = append(e.jobs[:i], e.jobs[i+1:]...)
-			return true
-		}
-	}
-	return false
-}
-
-func (e *Engine) update(job *Job, i int, f func(*Item)) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	f(&job.Items[i])
-}
-
-func (e *Engine) run(ctx context.Context, job *Job) {
-	for i := range job.Items {
-		if ctx.Err() != nil {
-			e.update(job, i, func(it *Item) { it.State = StateCancelled })
-			continue
-		}
-		err := e.one(ctx, job, i)
-		e.update(job, i, func(it *Item) {
-			switch {
-			case err == nil:
-				it.State, it.Progress = StateDone, 1
-			case errors.Is(err, context.Canceled):
-				it.State = StateCancelled
-			default:
-				it.State, it.Error, it.Code = StateFailed, err.Error(), codeOf(err)
-			}
-		})
-	}
-	e.mu.Lock()
-	job.FinishedAt = time.Now().UnixMilli()
-	delete(e.cancels, job.ID)
-	e.mu.Unlock()
-}
-
-func (e *Engine) one(ctx context.Context, job *Job, i int) error {
-	set := e.settings.NBySettings()
-	api, err := e.nby()
-	if err != nil {
-		return err
-	}
-	e.mu.Lock()
-	it := job.Items[i]
-	e.mu.Unlock()
-	state := func(s string) { e.update(job, i, func(it *Item) { it.State = s }) }
-
-	state(StateReading)
-	g, err := e.gather(ctx, it.Ref)
-	if err != nil {
-		return err
-	}
-	defer g.close()
-
-	state(StateMediaInfo)
 	f, size, err := g.sess.OpenAt(g.video)
 	if err != nil {
-		return problem(CodeMediaInfo, "opening %s: %v", g.video, err)
+		return "", problem(CodeMediaInfo, "opening %s: %v", g.video, err)
 	}
-	report, err := mediainfo.Report(ctx, f, size, path.Base(g.video))
+	text, err := mediainfo.Report(ctx, f, size, path.Base(g.video))
 	f.Close()
 	if err != nil {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return "", ctx.Err()
 		}
-		return problem(CodeMediaInfo, "%v", err)
+		return "", problem(CodeMediaInfo, "%v", err)
 	}
-	w, h, interlaced := mediainfo.Video(report)
-	d := nby.Describe(g.t.Name, string(g.nfo), w, h, interlaced, set.NorTitle)
-	apply(&d, it.changes)
-	e.update(job, i, func(it *Item) { it.Name = d.Name })
-	if d.TMDB == 0 && (d.CategoryID == nby.CategoryMovie || d.CategoryID == nby.CategoryTV) {
-		return problem(CodeNoTMDB, "no TMDB ID: %s", g.noTMDB())
-	}
-
-	torrent, err := g.tf.ForSite("NBy", "Stim", time.Now())
-	if err != nil {
-		return err
-	}
-	if len(torrent) > maxTorrent {
-		return problem(CodeTooBig, "the .torrent file is %d KiB; NBy takes up to 1 MiB", len(torrent)>>10)
-	}
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-
-	// From here on the release is on NBy: seed it even if the job is
-	// cancelled meanwhile.
-	state(StateUploading)
-	link, err := api.Upload(ctx, nby.Upload{
-		Description: d,
-		Anonymous:   set.Anonymous,
-		MediaInfo:   report,
-		Torrent:     torrent,
-		TorrentName: d.Name + ".torrent",
-		NFO:         g.nfo,
-		NFOName:     g.nfoName(),
-	})
-	if err != nil {
-		return err
-	}
-	steady := context.WithoutCancel(ctx)
-
-	state(StateFetching)
-	data, err := api.Download(steady, link)
-	if err != nil {
-		return problem(CodeNotSeeding, "uploaded, but %v", err)
-	}
-	state(StateChecking)
-	hash, err := e.torrents.SeedExisting(steady, it.InstanceID, data,
-		client.AddOptions{SavePath: g.t.SavePath, Label: g.t.Label, SkipCheck: g.complete()},
-		func(p float64) { e.update(job, i, func(it *Item) { it.Progress = p }) })
-	if hash != "" {
-		e.update(job, i, func(it *Item) { it.NewHash = hash })
-	}
-	if err != nil {
-		if errors.Is(err, transfer.ErrNotComplete) {
-			return problem(CodeNotSeeding, "uploaded, but %s found the files incomplete; the torrent is stopped", g.inst.Name)
+	e.mu.Lock()
+	for k, v := range e.reports {
+		if time.Since(v.at) >= reportFor {
+			delete(e.reports, k)
 		}
-		return problem(CodeNotSeeding, "uploaded, but %s: %v", g.inst.Name, err)
 	}
-	return nil
-}
-
-// apply puts the person's corrections over what Stim worked out.
-func apply(d *nby.Description, c Changes) {
-	if c.Name != nil && strings.TrimSpace(*c.Name) != "" {
-		d.Name = strings.TrimSpace(*c.Name)
-	}
-	if c.CategoryID != nil {
-		d.CategoryID = *c.CategoryID
-	}
-	if c.TypeID != nil {
-		d.TypeID = *c.TypeID
-	}
-	if c.ResolutionID != nil {
-		d.ResolutionID = *c.ResolutionID
-	}
-	if c.Season != nil {
-		d.Season = c.Season
-	}
-	if c.Episode != nil {
-		d.Episode = c.Episode
-	}
-	if c.TMDB != nil {
-		d.TMDB = *c.TMDB
-	}
-	if c.IMDB != nil {
-		d.IMDB = *c.IMDB
-	}
-	if d.CategoryID != nby.CategoryTV {
-		d.Season, d.Episode = nil, nil
-	}
+	e.reports[key] = report{text: text, at: time.Now()}
+	e.mu.Unlock()
+	return text, nil
 }

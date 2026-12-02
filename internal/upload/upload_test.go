@@ -22,6 +22,7 @@ import (
 	"github.com/ungerdas/stim/internal/mediainfo"
 	"github.com/ungerdas/stim/internal/sshtest"
 	"github.com/ungerdas/stim/internal/store"
+	"github.com/ungerdas/stim/internal/tl"
 	"github.com/ungerdas/stim/internal/torrentfile"
 )
 
@@ -47,6 +48,24 @@ func original() (data []byte, hash string) {
 type fakeClient struct {
 	mu       sync.Mutex
 	torrents map[string]client.Torrent
+	// TorrentLeech takes a torrent after this many new announces.
+	registerAfter, reannounces int
+}
+
+func (f *fakeClient) Reannounce(context.Context, []string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.reannounces++
+	return nil
+}
+
+func (f *fakeClient) Announced(_ context.Context, _ string, match func(string) bool) (bool, string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !match("https://tracker.torrentleech.org/a/KEY/announce") {
+		return false, "", nil
+	}
+	return f.reannounces >= f.registerAfter, "Unregistered torrent", nil
 }
 
 func (f *fakeClient) Kind() client.Kind                       { return "qbittorrent" }
@@ -92,9 +111,13 @@ type fakeTorrents struct {
 	orig   []byte
 	mu     sync.Mutex
 	seeded []seeded
+	reads  int
 }
 
 func (f *fakeTorrents) TorrentFile(context.Context, string, string) ([]byte, error) {
+	f.mu.Lock()
+	f.reads++
+	f.mu.Unlock()
 	return f.orig, nil
 }
 func (f *fakeTorrents) SeedExisting(_ context.Context, _ string, data []byte, opts client.AddOptions, progress func(float64)) (string, error) {
@@ -106,9 +129,16 @@ func (f *fakeTorrents) SeedExisting(_ context.Context, _ string, data []byte, op
 	return tf.InfoHashes()[0], nil
 }
 
-type settings store.NBy
+type settings struct {
+	nby store.NBy
+	tl  store.TL
+}
 
-func (s settings) NBySettings() store.NBy { return store.NBy(s) }
+func (s settings) NBySettings() store.NBy { return s.nby }
+func (s settings) TLSettings() store.TL   { return s.tl }
+
+// tlKey is the TorrentLeech passkey in tests.
+const tlKey = "0123456789abcdef0123456789abcdef"
 
 type env struct {
 	e        *Engine
@@ -116,9 +146,17 @@ type env struct {
 	torrents *fakeTorrents
 	hash     string
 	dir      string
-	got      map[string]string
+	got      map[string]string // what NBy got
+	gotTL    map[string]string // what TorrentLeech got
 	gotMu    *sync.Mutex
 	refuse   *bool
+	tlAnswer *string
+}
+
+// mediaInfoRuns is how many times MediaInfo was made.
+func (v *env) mediaInfoRuns() int {
+	b, _ := os.ReadFile(filepath.Join(v.dir, "mi-runs"))
+	return strings.Count(string(b), "x")
 }
 
 func setup(t *testing.T) *env {
@@ -134,7 +172,7 @@ func setup(t *testing.T) *env {
 	// A stand-in for mediainfo: it reads the URL it gets, so the whole way
 	// over SFTP is used, and prints a report.
 	script := filepath.Join(dir, "mediainfo")
-	_ = os.WriteFile(script, []byte("#!/bin/sh\ncurl -sf -r 0-9 \"$1\" >/dev/null || exit 3\n"+
+	_ = os.WriteFile(script, []byte("#!/bin/sh\nprintf x >> "+filepath.Join(dir, "mi-runs")+"\ncurl -sf -r 0-9 \"$1\" >/dev/null || exit 3\n"+
 		"printf 'General\\nComplete name                            : %s\\nFormat                                   : Matroska\\n\\nVideo\\nWidth                                    : 1 920 pixels\\nHeight                                   : 1 080 pixels\\n' \"$1\"\n"), 0o755)
 	old := mediainfo.Binary
 	mediainfo.Binary = script
@@ -183,12 +221,37 @@ func setup(t *testing.T) *env {
 		tf, _ := torrentfile.Parse(uploaded)
 		_, _ = w.Write(tf.WithTrackers([]string{"https://nordicbytes.example/announce/PASSKEY"}))
 	})
+	gotTL := map[string]string{}
+	tlAnswer := "4242"
+	mux.HandleFunc("/torrents/upload/apiupload", func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseMultipartForm(1 << 20)
+		gotMu.Lock()
+		for k, v := range r.MultipartForm.Value {
+			gotTL[k] = v[0]
+		}
+		for k, v := range r.MultipartForm.File {
+			f, _ := v[0].Open()
+			b, _ := io.ReadAll(f)
+			gotTL["file:"+k] = v[0].Filename
+			gotTL[k] = string(b)
+		}
+		answer := tlAnswer
+		gotMu.Unlock()
+		if answer == "Invalid announce key" {
+			w.WriteHeader(http.StatusForbidden)
+		}
+		_, _ = io.WriteString(w, answer)
+	})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 
 	ft := &fakeTorrents{orig: data}
-	e := New(fakeClients{c, inst}, ft, settings{APIKey: "k", Anonymous: true, NorTitle: true}, srv.URL)
-	return &env{e: e, c: c, torrents: ft, hash: hash, dir: dir, got: got, gotMu: &gotMu, refuse: &refuse}
+	e := New(fakeClients{c, inst}, ft, settings{
+		nby: store.NBy{APIKey: "k", Anonymous: true, NorTitle: true},
+		tl:  store.TL{Passkey: tlKey},
+	}, Sites{NBy: srv.URL, TL: srv.URL})
+	e.followEvery, e.followFor = 5*time.Millisecond, time.Second
+	return &env{e: e, c: c, torrents: ft, hash: hash, dir: dir, got: got, gotTL: gotTL, gotMu: &gotMu, refuse: &refuse, tlAnswer: &tlAnswer}
 }
 
 func wait(t *testing.T, e *Engine, id string) Job {
@@ -213,15 +276,24 @@ func TestPreview(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := list[0]
-	d := p.Description
-	if p.Problem != "" || p.NFO != release+".nfo" || !strings.HasPrefix(p.Video, "Show.S01E01") || p.Client != "Qbit 1 - Seedhost" {
-		t.Errorf("preview %+v", p)
+	if p.Problem != "" || p.NFO != release+".nfo" || !strings.HasPrefix(p.Video, "Show.S01E01") || p.Client != "Qbit 1 - Seedhost" || p.NBy == nil || p.TL == nil {
+		t.Fatalf("preview %+v", p)
 	}
+	d := p.NBy.Description
 	if d.CategoryID != 2 || d.TypeID != 4 || d.ResolutionID != 3 || *d.Season != 1 || *d.Episode != 0 || d.TMDB != 331766 || d.IMDB != 86143 {
 		t.Errorf("description %+v", d)
 	}
-	if p.Existing == nil || p.Existing.Same || len(p.Existing.Similar) != 1 {
-		t.Errorf("existing %+v", p.Existing)
+	if p.NBy.Existing == nil || p.NBy.Existing.Same || len(p.NBy.Existing.Similar) != 1 || p.NBy.Problem != "" {
+		t.Errorf("nby %+v", p.NBy)
+	}
+	// A Norwegian season pack (no audio language in the stand-in report).
+	if p.TL.Category != tl.TVForeign || p.TL.IMDB != "" || p.TL.Problem != "" {
+		t.Errorf("tl %+v", p.TL)
+	}
+	// Only the sites that are set up.
+	v.e.settings = settings{tl: store.TL{Passkey: tlKey}}
+	if list, _ := v.e.Previews(context.Background(), []Ref{{InstanceID: "qb", Hash: v.hash}}); list[0].NBy != nil || list[0].TL == nil {
+		t.Errorf("only TorrentLeech: %+v", list[0])
 	}
 }
 
@@ -298,7 +370,7 @@ func TestNoNFO(t *testing.T) {
 	_ = os.Remove(filepath.Join(v.dir, "qbit", release, release+".nfo"))
 	ref := Ref{InstanceID: "qb", Hash: v.hash}
 	p, _ := v.e.Previews(context.Background(), []Ref{ref})
-	if p[0].Problem != CodeNoTMDB || p[0].NFO != "" || p[0].Detail != "the release has no NFO" || p[0].Description.Name != release {
+	if np := p[0].NBy; p[0].Problem != "" || p[0].NFO != "" || np.Problem != CodeNoTMDB || np.Detail != "the release has no NFO" || np.Description.Name != release {
 		t.Fatalf("preview %+v", p[0])
 	}
 	// Without an ID it stops before NBy.
@@ -341,8 +413,16 @@ func TestProblems(t *testing.T) {
 	v.c.mu.Lock()
 	v.c.torrents[v.hash] = tt
 	v.c.mu.Unlock()
-	if p, _ := v.e.Previews(ctx, ref); p[0].Problem != CodeFromNBy {
+	if p, _ := v.e.Previews(ctx, ref); p[0].Problem != "" || p[0].NBy.Problem != CodeFromNBy || p[0].TL.Problem != "" {
 		t.Errorf("from NBy: %+v", p[0])
+	}
+	// Already from TorrentLeech.
+	tt.Tracker = "tracker.torrentleech.org"
+	v.c.mu.Lock()
+	v.c.torrents[v.hash] = tt
+	v.c.mu.Unlock()
+	if p, _ := v.e.Previews(ctx, ref); p[0].NBy.Problem != "" || p[0].TL.Problem != CodeFromTL {
+		t.Errorf("from TorrentLeech: %+v", p[0])
 	}
 	// No key.
 	v.e.settings = settings{}
@@ -406,5 +486,131 @@ func TestSkipCheckOnlyWhenComplete(t *testing.T) {
 	v.c.mu.Unlock()
 	if run(v).SkipCheck {
 		t.Error("skipped with the files in a renamed folder")
+	}
+}
+
+// To TorrentLeech, as devine sends it, and the torrent sent is the one
+// seeded, without a check; then Stim keeps at TorrentLeech until it has
+// taken the torrent.
+func TestUploadTL(t *testing.T) {
+	v := setup(t)
+	v.c.registerAfter = 2
+	job, err := v.e.Start(Request{Items: []RequestItem{{Ref: Ref{InstanceID: "qb", Hash: v.hash}, Sites: []string{SiteTL}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	it := wait(t, v.e, job.ID).Items[0]
+	if it.Site != SiteTL || it.State != StateDone || it.Name != release || it.Page != tl.Page("4242") || it.NewHash == "" {
+		t.Fatalf("item %+v", it)
+	}
+	v.gotMu.Lock()
+	got := map[string]string{}
+	for k, val := range v.gotTL {
+		got[k] = val
+	}
+	v.gotMu.Unlock()
+	for k, want := range map[string]string{
+		"announcekey": tlKey, "category": "44", "nonscene": "on", "nfo": nfoText,
+		"file:nfo": release + ".nfo", "file:torrent": release + ".torrent",
+	} {
+		if got[k] != want {
+			t.Errorf("%s = %q, want %q", k, got[k], want)
+		}
+	}
+	if _, sent := got["imdb"]; sent {
+		t.Error("IMDb sent for TV")
+	}
+	up := got["torrent"]
+	if strings.Contains(up, "SECRET") || !strings.Contains(up, "6:source16:TorrentLeech.org") ||
+		!strings.Contains(up, "https://tracker.tleechreload.org/a/"+tlKey+"/announce") {
+		t.Errorf("uploaded torrent: %s", up)
+	}
+	if len(v.torrents.seeded) != 1 || string(v.torrents.seeded[0].data) != up || !v.torrents.seeded[0].opts.SkipCheck {
+		t.Errorf("seeded %+v", v.torrents.seeded)
+	}
+	if len(v.got) != 0 {
+		t.Errorf("NBy got %v", v.got)
+	}
+	// Announcing again until TorrentLeech has it.
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if it := v.e.Jobs()[0].Items[0]; it.Follow == FollowRegistered {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	v.c.mu.Lock()
+	n := v.c.reannounces
+	v.c.mu.Unlock()
+	if it := v.e.Jobs()[0].Items[0]; it.Follow != FollowRegistered || n != 2 {
+		t.Errorf("follow %q after %d announces", it.Follow, n)
+	}
+}
+
+// Never taken: Stim gives up after a while and says what the tracker said.
+func TestUploadTLNotRegistered(t *testing.T) {
+	v := setup(t)
+	v.c.registerAfter = 1 << 30
+	v.e.followFor = 30 * time.Millisecond
+	job, _ := v.e.Start(Request{Items: []RequestItem{{Ref: Ref{InstanceID: "qb", Hash: v.hash}, Sites: []string{SiteTL}}}})
+	wait(t, v.e, job.ID)
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) && v.e.Jobs()[0].Items[0].Follow != FollowGaveUp {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if it := v.e.Jobs()[0].Items[0]; it.Follow != FollowGaveUp || it.FollowDetail != "Unregistered torrent" {
+		t.Errorf("item %+v", it)
+	}
+}
+
+func TestUploadTLRefused(t *testing.T) {
+	v := setup(t)
+	*v.tlAnswer = "Invalid announce key"
+	job, _ := v.e.Start(Request{Items: []RequestItem{{Ref: Ref{InstanceID: "qb", Hash: v.hash}, Sites: []string{SiteTL}}}})
+	if it := wait(t, v.e, job.ID).Items[0]; it.State != StateFailed || it.Code != CodeAuth || strings.Contains(it.Error, tlKey) {
+		t.Errorf("item %+v", it)
+	}
+	if len(v.torrents.seeded) != 0 {
+		t.Error("seeded a refused upload")
+	}
+}
+
+// Both sites in one go: the release is read and MediaInfo made once, for
+// the preview and both uploads.
+func TestUploadBoth(t *testing.T) {
+	v := setup(t)
+	ref := Ref{InstanceID: "qb", Hash: v.hash}
+	if _, err := v.e.Previews(context.Background(), []Ref{ref}); err != nil {
+		t.Fatal(err)
+	}
+	cat := tl.TVBoxsets
+	job, err := v.e.Start(Request{Items: []RequestItem{{Ref: ref, Sites: []string{SiteTL, SiteNBy}, TLCategory: &cat}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	j := wait(t, v.e, job.ID)
+	if len(j.Items) != 2 || j.Items[0].Site != SiteNBy || j.Items[1].Site != SiteTL {
+		t.Fatalf("items %+v", j.Items)
+	}
+	for _, it := range j.Items {
+		if it.State != StateDone {
+			t.Errorf("item %+v", it)
+		}
+	}
+	v.gotMu.Lock()
+	defer v.gotMu.Unlock()
+	if v.got["name"] != release || v.gotTL["category"] != "27" {
+		t.Errorf("NBy %q, TorrentLeech category %q", v.got["name"], v.gotTL["category"])
+	}
+	if n := v.mediaInfoRuns(); n != 1 {
+		t.Errorf("MediaInfo made %d times", n)
+	}
+	if len(v.torrents.seeded) != 2 {
+		t.Errorf("seeded %d", len(v.torrents.seeded))
+	}
+	// A site that isn't set up can't be asked for.
+	v.e.settings = settings{nby: store.NBy{APIKey: "k"}}
+	if _, err := v.e.Start(Request{Items: []RequestItem{{Ref: ref, Sites: []string{SiteTL}}}}); codeOf(err) != CodeNotConfigured {
+		t.Errorf("TorrentLeech not set up: %v", err)
 	}
 }

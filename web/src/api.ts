@@ -13,9 +13,10 @@ import type {
   TransferRequest,
   NBySettings,
   NByTest,
-  UploadChanges,
+  TLSettings,
   UploadJob,
   UploadPreview,
+  UploadRequestItem,
 } from './types';
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -57,13 +58,15 @@ export const api = {
   saveNBySettings: (input: { apiKey?: string; clearKey?: boolean; anonymous?: boolean; norTitle?: boolean }) =>
     request<NBySettings>('/api/nby/settings', json('PUT', input)),
   testNBy: (apiKey?: string) => request<NByTest>('/api/nby/test', json('POST', { apiKey })),
-  previewNBy: (items: { instanceId: string; hash: string }[]) =>
-    request<UploadPreview[]>('/api/nby/preview', json('POST', { items })),
-  startUpload: (items: { instanceId: string; hash: string; changes: UploadChanges }[]) =>
-    request<UploadJob>('/api/nby/uploads', json('POST', { items })),
-  uploads: () => request<UploadJob[]>('/api/nby/uploads'),
-  cancelUpload: (id: string) => request<void>(`/api/nby/uploads/${encodeURIComponent(id)}/cancel`, json('POST', {})),
-  dismissUpload: (id: string) => request<void>(`/api/nby/uploads/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  previewUpload: (items: { instanceId: string; hash: string }[]) =>
+    request<UploadPreview[]>('/api/uploads/preview', json('POST', { items })),
+  startUpload: (items: UploadRequestItem[]) => request<UploadJob>('/api/uploads', json('POST', { items })),
+  uploads: () => request<UploadJob[]>('/api/uploads'),
+  cancelUpload: (id: string) => request<void>(`/api/uploads/${encodeURIComponent(id)}/cancel`, json('POST', {})),
+  dismissUpload: (id: string) => request<void>(`/api/uploads/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  tlSettings: () => request<TLSettings>('/api/tl/settings'),
+  saveTLSettings: (input: { passkey?: string; clearKey?: boolean }) =>
+    request<TLSettings>('/api/tl/settings', json('PUT', input)),
   searchSettings: () => request<SearchSettings>('/api/search/settings'),
   saveSearchSettings: (prowlarrUrl: string, apiKey?: string) =>
     request<SearchSettings>('/api/search/settings', json('PUT', { prowlarrUrl, apiKey })),

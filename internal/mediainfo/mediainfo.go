@@ -181,3 +181,36 @@ func Video(report string) (width, height int, interlaced bool) {
 	}
 	return 0, 0, false
 }
+
+// AudioLanguage is the language of the first audio track in a report, as
+// MediaInfo writes it ("English", "Norwegian"), or "" when the track has
+// none or there is no audio.
+func AudioLanguage(report string) string {
+	inAudio := false
+	for _, line := range strings.Split(report, "\n") {
+		line = strings.TrimRight(line, "\r")
+		if strings.TrimSpace(line) == "" {
+			if inAudio {
+				return "" // the first audio section ended
+			}
+			continue
+		}
+		key, value, isField := strings.Cut(line, ":")
+		if !isField {
+			// A section heading: "Audio", "Audio #1", "Text #2" …
+			if inAudio {
+				return ""
+			}
+			h := strings.TrimSpace(line)
+			inAudio = h == "Audio" || strings.HasPrefix(h, "Audio #")
+			continue
+		}
+		if inAudio && strings.TrimSpace(key) == "Language" {
+			return strings.TrimSpace(value)
+		}
+	}
+	return ""
+}
+
+// English tells whether a language MediaInfo gave is English.
+func English(lang string) bool { return strings.HasPrefix(strings.ToLower(lang), "en") }

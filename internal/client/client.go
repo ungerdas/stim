@@ -163,6 +163,15 @@ type AddOptions struct {
 	SkipCheck bool
 }
 
+// Announcer is implemented by adapters that can have a torrent announce to
+// its trackers now, and tell whether a tracker has taken it.
+type Announcer interface {
+	Reannounce(ctx context.Context, hashes []string) error
+	// Announced reports whether one of the torrent's trackers that match
+	// has accepted it, and otherwise what they last said.
+	Announced(ctx context.Context, hash string, match func(trackerURL string) bool) (bool, string, error)
+}
+
 // SeedAdder is implemented by adapters whose client can take a torrent's
 // files as complete without hashing them (qBittorrent's "skip hash check",
 // Deluge's seed mode).

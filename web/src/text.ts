@@ -136,7 +136,13 @@ export function transferProblem(item: TransferItem, copyFiles = false): { text: 
   return { text: item.error || 'Ukjent feil.' };
 }
 
-/** Labels for the steps of an upload to NBy. */
+/** The sites Stim uploads to, as named in the interface. */
+export const siteName: Record<import('./types').UploadSite, string> = {
+  nby: 'NBy',
+  tl: 'TorrentLeech',
+};
+
+/** Labels for the steps of an upload. */
 export const uploadStateLabel: Record<import('./types').UploadState, string> = {
   queued: 'Venter',
   reading: 'Leser NFO',
@@ -149,20 +155,50 @@ export const uploadStateLabel: Record<import('./types').UploadState, string> = {
   cancelled: 'Avbrutt',
 };
 
-/** Why a torrent can't go to NBy, or what went wrong on the way. */
-export function uploadProblem(code: import('./types').UploadProblem | undefined, detail = '', client = ''): string {
-  const why = detail.replace(/^NBy refused the upload: /, '').replace(/^uploaded, but /, '');
+/** How keeping at TorrentLeech goes, after its torrent is added. */
+export function followNote(follow: import('./types').UploadItem['follow'], detail = ''): string {
+  switch (follow) {
+    case 'waiting':
+      return 'Venter på at TorrentLeech registrerer den …';
+    case 'registered':
+      return 'Registrert hos TorrentLeech.';
+    case 'gave-up':
+      return `TorrentLeech har ikke registrert den etter 20 minutter${detail ? ` (trackeren svarer «${detail}»)` : ''}. Stopp og start torrenten i klienten om litt.`;
+    default:
+      return '';
+  }
+}
+
+/** Why a torrent can't go to a site, or what went wrong on the way. */
+export function uploadProblem(
+  code: import('./types').UploadProblem | undefined,
+  detail = '',
+  client = '',
+  site: import('./types').UploadSite = 'nby',
+): string {
+  const why = detail
+    .replace(/^(NBy|TorrentLeech) refused the upload: /, '')
+    .replace(/^uploaded( to \w+)?, but /, '');
+  const name = siteName[site];
   switch (code) {
     case 'not-configured':
-      return 'Ingen API-nøkkel for NBy er lagret. Legg den inn under Innstillinger → Opplasting til NBy.';
+      return site === 'tl'
+        ? 'Ingen passkey for TorrentLeech er lagret. Legg den inn under Innstillinger → Opplasting til TorrentLeech.'
+        : 'Ingen API-nøkkel for NBy er lagret. Legg den inn under Innstillinger → Opplasting til NBy.';
     case 'auth':
-      return 'NBy godtok ikke API-nøkkelen. Den må ha tilgangene torrents:read og torrents:upload.';
+      return site === 'tl'
+        ? 'TorrentLeech godtok ikke passkeyen («Invalid announce key»). Opplastings-API-et er bare for fullverdige uploadere, og nøkkelen er «Torrent Passkey» på profilen din.'
+        : 'NBy godtok ikke API-nøkkelen. Den må ha tilgangene torrents:read og torrents:upload.';
+    case 'blocked':
+      return 'Cloudflare foran TorrentLeech stoppet forespørselen. Prøv igjen om litt.';
     case 'cannot-add':
       return 'Denne klienten kan ikke ta imot torrenter fra Stim.';
     case 'not-complete':
       return 'Ikke ferdig nedlastet.';
     case 'from-nby':
       return 'Er allerede en NBy-torrent.';
+    case 'from-tl':
+      return 'Er allerede en TorrentLeech-torrent.';
     case 'no-ssh':
       return `SSH til serveren til ${client || 'klienten'} er ikke satt opp og testet. Stim trenger det for å lese NFO-en og lage MediaInfo.`;
     case 'no-video':
@@ -182,11 +218,11 @@ export function uploadProblem(code: import('./types').UploadProblem | undefined,
     case 'too-big':
       return 'Torrentfilen blir større enn 1 MiB, som er grensen på NBy.';
     case 'refused':
-      return `NBy avviste opplastingen: ${why}`;
+      return `${name} avviste opplastingen: ${why}`;
     case 'uploaded-not-seeding':
       return /incomplete/.test(why)
-        ? `Lastet opp til NBy, men ${client || 'klienten'} fant ikke alle filene, så NBy-torrenten står stoppet der. Sjekk at filene ligger der de skal.`
-        : `Lastet opp til NBy, men Stim fikk ikke lagt NBy-torrenten til i ${client || 'klienten'}. Last den ned fra NBy og legg den til selv.`;
+        ? `Lastet opp til ${name}, men ${client || 'klienten'} fant ikke alle filene, så torrenten står stoppet der. Sjekk at filene ligger der de skal.`
+        : `Lastet opp til ${name}, men Stim fikk ikke lagt torrenten til i ${client || 'klienten'}. Last den ned fra ${name} og legg den til selv.`;
     default:
       return detail || 'Ukjent feil.';
   }

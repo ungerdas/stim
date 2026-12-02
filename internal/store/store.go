@@ -126,6 +126,7 @@ type file struct {
 	Instances []Instance `json:"instances"`
 	Search    Search     `json:"search,omitempty"`
 	NBy       *NBy       `json:"nby,omitempty"`
+	TL        *TL        `json:"tl,omitempty"`
 }
 
 // NBy is how Stim uploads to NordicBytes. The API key stays on the server.
@@ -158,6 +159,36 @@ func (s *Store) SetNBySettings(in NBy) error {
 	s.data.NBy = &in
 	if err := s.save(); err != nil {
 		s.data.NBy = old
+		return err
+	}
+	return nil
+}
+
+// TL is how Stim uploads to TorrentLeech. The passkey stays on the server.
+type TL struct {
+	// Passkey is the torrent passkey from the TorrentLeech profile: the
+	// upload API's key, and part of the announce URLs.
+	Passkey string `json:"passkey,omitempty"`
+}
+
+// TLSettings returns the TorrentLeech upload settings.
+func (s *Store) TLSettings() TL {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.data.TL == nil {
+		return TL{}
+	}
+	return *s.data.TL
+}
+
+// SetTLSettings replaces the TorrentLeech upload settings.
+func (s *Store) SetTLSettings(in TL) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	old := s.data.TL
+	s.data.TL = &in
+	if err := s.save(); err != nil {
+		s.data.TL = old
 		return err
 	}
 	return nil

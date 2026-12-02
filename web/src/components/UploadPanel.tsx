@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { UploadItem, UploadJob } from '../types';
 import { count, percent } from '../format';
-import { uploadProblem, uploadStateLabel } from '../text';
+import { followNote, siteName, uploadProblem, uploadStateLabel } from '../text';
 
 interface Props {
   jobs: UploadJob[];
@@ -31,7 +31,14 @@ function itemProgress(it: UploadItem): number {
   }
 }
 
-/** Uploads to NBy, shown above the list like moves. */
+/** "Til NBy og TorrentLeech" */
+function jobSites(job: UploadJob): string {
+  const used = new Set(job.items.map((i) => i.site ?? 'nby'));
+  const sites = (['nby', 'tl'] as const).filter((s) => used.has(s));
+  return `Til ${sites.map((s) => siteName[s]).join(' og ')}`;
+}
+
+/** Uploads, shown above the list like moves. */
 export function UploadPanel({ jobs, onCancel, onDismiss }: Props) {
   if (jobs.length === 0) return null;
   return (
@@ -55,7 +62,7 @@ function UploadRow({ job, onCancel, onDismiss }: { job: UploadJob } & Omit<Props
 
   const summary = running
     ? job.cancelling
-      ? 'Avbryter etter torrenten som er i gang …'
+      ? 'Avbryter etter opplastingen som er i gang …'
       : `Laster opp ${count(Math.min(total, done + failed + 1))} av ${count(total)}`
     : `Lastet opp ${count(done)} av ${count(total)}`;
   const extras = [failed > 0 && `${count(failed)} feilet`, cancelled > 0 && `${count(cancelled)} avbrutt`].filter(Boolean);
@@ -67,7 +74,7 @@ function UploadRow({ job, onCancel, onDismiss }: { job: UploadJob } & Omit<Props
           ↑
         </span>
         <p className="transfer-summary">
-          <strong>Til NBy:</strong> {summary}
+          <strong>{jobSites(job)}:</strong> {summary}
           {extras.length > 0 && <span className="transfer-bad">, {extras.join(', ')}</span>}
           {running && current && !job.cancelling && (
             <span className="transfer-current">
@@ -98,19 +105,39 @@ function UploadRow({ job, onCancel, onDismiss }: { job: UploadJob } & Omit<Props
       {open && (
         <ul className="transfer-items">
           {job.items.map((it) => (
-            <li key={`${it.instanceId}:${it.hash}`} className={`transfer-item state-${it.state}`}>
+            <li key={`${it.instanceId}:${it.hash}:${it.site}`} className={`transfer-item state-${it.state}`}>
               <span className="transfer-item-name" title={it.name || it.source}>
                 {it.name || it.source}
               </span>
-              <span className="transfer-item-from">fra {it.client}</span>
+              <span className="transfer-item-from">
+                {siteName[it.site ?? 'nby']}, fra {it.client}
+              </span>
               <span className="transfer-item-state">
                 {it.state === 'checking' && it.progress > 0 && it.progress < 1
                   ? `Sjekker filene ${percent(it.progress)}`
-                  : uploadStateLabel[it.state]}
+                  : it.page && it.state !== 'failed'
+                    ? (
+                        <a href={it.page} target="_blank" rel="noreferrer">
+                          {uploadStateLabel[it.state]}
+                        </a>
+                      )
+                    : uploadStateLabel[it.state]}
               </span>
               {it.state === 'failed' && (
                 <span className="transfer-item-problem" title={it.error}>
-                  {uploadProblem(it.code, it.error, it.client)}
+                  {uploadProblem(it.code, it.error, it.client, it.site)}
+                </span>
+              )}
+              {it.follow && (
+                <span
+                  className={`transfer-item-note${it.follow === 'gave-up' ? ' is-bad' : ''}`}
+                  title={
+                    it.follow === 'waiting'
+                      ? 'TorrentLeech kjenner ikke en ny torrent de første minuttene. Stim ber klienten spørre trackeren på nytt hvert minutt i opptil 20 minutter, slik devine gjør.'
+                      : undefined
+                  }
+                >
+                  {followNote(it.follow, it.followDetail)}
                 </span>
               )}
             </li>

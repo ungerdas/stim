@@ -1268,6 +1268,20 @@ input[type='radio'] {
   color: var(--bad);
 }
 
+/* The torrent on the site: a link in the state's own color. */
+.transfer-item-state a,
+.settings-section .hint a {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 45%, transparent);
+  text-underline-offset: 2px;
+}
+
+.transfer-item-state a:hover,
+.settings-section .hint a:hover {
+  text-decoration-color: currentColor;
+}
+
 .transfer-item-problem {
   grid-column: 1 / -1;
   color: var(--bad);
@@ -1296,6 +1310,10 @@ input[type='radio'] {
 .transfer-item-note {
   grid-column: 1 / -1;
   color: var(--ink-soft);
+}
+
+.transfer-item-note.is-bad {
+  color: var(--bad);
 }
 
 .target-picker {
@@ -1828,12 +1846,26 @@ body.is-resizing * {
   scrollbar-color: #3a3a3a transparent;
 }
 
+.upload-sites {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 18px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.upload-sites legend {
+  float: left;
+  margin-right: 4px;
+}
+
 .upload-row {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: start;
-  gap: 12px;
-  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px 12px;
   border-top: 1px solid color-mix(in srgb, var(--line) 60%, transparent);
 }
 
@@ -1841,13 +1873,59 @@ body.is-resizing * {
   border-top: 0;
 }
 
+.upload-source {
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.upload-row.is-blocked .upload-source {
+  font-weight: 400;
+  color: var(--ink-soft);
+}
+
+/* One site in a row: tick, the site's short name, what goes there. */
+.upload-site {
+  display: grid;
+  grid-template-columns: auto 40px minmax(0, 1fr);
+  align-items: start;
+  gap: 10px;
+  margin-top: 6px;
+}
+
+.upload-site-name {
+  padding-top: 9px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-soft);
+}
+
 /* Level with the middle of the name field. */
 .upload-check {
   margin-top: 10px !important;
 }
 
-.upload-row.is-blocked .upload-check {
-  margin-top: 2px !important;
+.upload-tl {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+
+.upload-tl select {
+  height: 36px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--raised);
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.upload-count {
+  align-self: center;
+  font-size: 12.5px;
+  color: var(--ink-soft);
 }
 
 .upload-main {
@@ -1855,15 +1933,6 @@ body.is-resizing * {
   flex-direction: column;
   gap: 4px;
   min-width: 0;
-}
-
-.upload-name {
-  overflow-wrap: anywhere;
-  font-size: 13px;
-}
-
-.upload-row.is-blocked .upload-name {
-  color: var(--ink-soft);
 }
 
 .upload-name-input {

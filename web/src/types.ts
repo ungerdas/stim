@@ -361,12 +361,22 @@ export interface NByDescription {
   tmdb: number;
 }
 
+/** Uploading to TorrentLeech. The passkey stays on the server. */
+export interface TLSettings {
+  hasPasskey: boolean;
+}
+
+/** The sites Stim uploads to. */
+export type UploadSite = 'nby' | 'tl';
+
 export type UploadProblem =
   | 'not-configured'
   | 'auth'
+  | 'blocked'
   | 'cannot-add'
   | 'not-complete'
   | 'from-nby'
+  | 'from-tl'
   | 'no-ssh'
   | 'no-video'
   | 'not-found'
@@ -377,22 +387,42 @@ export type UploadProblem =
   | 'uploaded-not-seeding'
   | 'failed';
 
+/** What a torrent would be uploaded as, per site that is set up. */
 export interface UploadPreview {
   instanceId: string;
   hash: string;
   source: string;
   client: string;
-  description: NByDescription;
   nfo?: string;
   video?: string;
-  existing?: { same: boolean; similar?: string[] };
+  /** The torrent can go nowhere. */
   problem?: UploadProblem;
   detail?: string;
+  nby?: {
+    description: NByDescription;
+    existing?: { same: boolean; similar?: string[] };
+    problem?: UploadProblem;
+    detail?: string;
+  };
+  tl?: {
+    category: number;
+    imdb?: string;
+    problem?: UploadProblem;
+    detail?: string;
+  };
 }
 
 export interface UploadChanges {
   name?: string;
   tmdb?: number;
+}
+
+export interface UploadRequestItem {
+  instanceId: string;
+  hash: string;
+  sites: UploadSite[];
+  changes: UploadChanges;
+  tlCategory?: number;
 }
 
 export type UploadState =
@@ -409,6 +439,7 @@ export type UploadState =
 export interface UploadItem {
   instanceId: string;
   hash: string;
+  site: UploadSite;
   source: string;
   name: string;
   client: string;
@@ -417,6 +448,11 @@ export interface UploadItem {
   code?: UploadProblem;
   error?: string;
   newHash?: string;
+  /** The torrent on the site. */
+  page?: string;
+  /** How keeping at TorrentLeech goes until it has taken the torrent. */
+  follow?: 'waiting' | 'registered' | 'gave-up';
+  followDetail?: string;
 }
 
 export interface UploadJob {

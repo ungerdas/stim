@@ -55,7 +55,7 @@ func TestLocate(t *testing.T) {
 	ctx := context.Background()
 
 	// Where the client says.
-	e := New(nil, nil, nil, "")
+	e := New(nil, nil, nil, Sites{})
 	fs := &fakeFS{home: "/home/tone", paths: map[string]bool{"/home/tone/dl/Rel": true}}
 	if got := e.locate(ctx, fs, "a", "/home/tone/dl/Rel", true); got != "/home/tone/dl/Rel" {
 		t.Errorf("as said: %q", got)
@@ -100,7 +100,7 @@ func TestLocate(t *testing.T) {
 	// Nordicbox: qBittorrent's /nordicbox is /files over SFTP, whether SFTP
 	// starts at the top or in a home folder elsewhere.
 	for _, home := range []string{"/", "/home/tone"} {
-		e := New(nil, nil, nil, "")
+		e := New(nil, nil, nil, Sites{})
 		fs = &fakeFS{home: home, paths: map[string]bool{
 			"/files/devineupload/Over.S01":  true,
 			"/files/devineupload/Other.S02": true,

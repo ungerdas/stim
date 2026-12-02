@@ -41,8 +41,8 @@ Tidlig skjelett. Dette fungerer:
 - varsel om dobbeltseeding: samme torrent i flere klienter, med filter og hjelp til å fjerne kopiene
 - flytte torrenter mellom klienter på samme server, med valgfri flytting av filene til en ny mappe
 - flytte torrenter mellom servere: Stim kopierer filene over SSH, og kan slette dem på den gamle serveren
-- laste opp det du seeder til NBy (NordicBytes) slik `devine upload` gjør: Stim leser NFO-en, lager MediaInfo,
-  laster opp og seeder NBy-torrenten fra de samme filene
+- laste opp det du seeder til NBy (NordicBytes) og TorrentLeech slik `devine upload` gjør, til én av dem eller
+  begge i én omgang: Stim leser NFO-en, lager MediaInfo, laster opp og seeder sidens torrent fra de samme filene
 
 Dette mangler foreløpig: legge til egne .torrent-filer og magnetlenker (utenom søket), endre
 etikett/kategori, og **innlogging**.
@@ -224,31 +224,41 @@ nettleseren.
 For rTorrent lager Stim mappen du velger først (gjennom rTorrent, eller over SSH bak ruTorrent), siden
 rTorrent ellers bare lager torrentens egen mappe og står stille hvis mappen over mangler.
 
-## Laste opp til NBy
+## Laste opp til NBy og TorrentLeech
 
-Utgivelser du allerede seeder kan lastes opp til [NordicBytes](https://nordicbytes.org) rett fra listen, med
-det samme `devine upload` sender.
+Utgivelser du allerede seeder kan lastes opp til [NordicBytes](https://nordicbytes.org) og
+[TorrentLeech](https://www.torrentleech.org) rett fra listen, med det samme `devine upload` sender. Begge
+sidene kan tas i én omgang: Stim leser utgivelsen og lager MediaInfo én gang.
 
-1. Lag en API-nøkkel på NBy under *API-nøkler* på kontoen din (`/account/apikey`) med tilgangene
-   `torrents:read` og `torrents:upload`, og lim den inn under **Innstillinger → Opplasting til NBy**.
-   «Test nøkkelen» sjekker den.
-2. Merk torrentene i listen og trykk **Last opp …**. Vinduet viser navnet torrenten får på NBy (det kan du
-   endre), hva Stim fant ut fra navnet og NFO-en, og om NBy allerede har en torrent med samme navn eller
-   andre utgivelser av samme episode, sesong eller film. Det som ikke kan lastes opp, står med grunnen.
+1. Sett opp sidene under **Innstillinger**:
+   - **NBy:** lag en API-nøkkel under *API-nøkler* på kontoen din (`/account/apikey`) med tilgangene
+     `torrents:read` og `torrents:upload`, og lim den inn under **Opplasting til NBy**. «Test nøkkelen»
+     sjekker den.
+   - **TorrentLeech:** lim inn «Torrent Passkey» fra profilen din under **Opplasting til TorrentLeech**.
+     Opplastings-API-et er bare for fullverdige uploadere; en Trial Uploader får «Invalid announce key».
+2. Merk torrentene i listen og trykk **Last opp …**. Øverst krysser du av for sidene. For hver torrent viser
+   vinduet hva den blir på hver side, og du kan krysse av eller fra per side: navnet på NBy (det kan du
+   endre) og om NBy allerede har en torrent med samme navn eller andre utgivelser av samme episode, sesong
+   eller film, og kategorien på TorrentLeech (den kan du bytte). Det som ikke kan lastes opp, står med grunnen.
 3. **Last opp** tar én torrent om gangen:
    - leser NFO-en og lager MediaInfo av videofilen over SSH (første episode i en sesongpakke). `mediainfo`
      leser bare de delene av filen den trenger.
-   - lager en ny `.torrent` av den du har, uten å hashe filene på nytt: samme filer og biter, merket
-     `source=NBy` og privat, uten den gamle trackeren og kommentaren.
-   - laster opp med NFO-en (når det finnes en), MediaInfo, kategori, type, oppløsning, TMDB- og IMDb-ID,
-     sesong og episode, anonymt hvis det er valgt.
-   - henter NBy-torrenten med passkeyen din og legger den til i samme klient, på de samme filene og med
-     samme kategori eller etikett. Ligger alle filene der med riktig størrelse, seeder den med en gang uten at
-     klienten sjekker dem på nytt (qBittorrents «skip hash check», Deluges seed mode); torrenten du har,
-     har jo sjekket dem. Ellers, og i Transmission og rTorrent, sjekker klienten filene først og seeder når de
-     er hele.
+   - lager en ny `.torrent` per side av den du har, uten å hashe filene på nytt: samme filer og biter,
+     merket med sidens `source` (`NBy`, `TorrentLeech.org`) og privat, uten den gamle trackeren og
+     kommentaren. TorrentLeech-torrenten får TorrentLeech-trackerne med passkeyen din.
+   - **NBy** får NFO-en (når det finnes en), MediaInfo, kategori, type, oppløsning, TMDB- og IMDb-ID, sesong
+     og episode, anonymt hvis det er valgt. Stim henter så NBy-torrenten med passkeyen din.
+   - **TorrentLeech** får torrenten, NFO-en (eller MediaInfo når utgivelsen ikke har noen), kategorien,
+     «nonscene» og IMDb-ID for film. TorrentLeech endrer ikke torrenten, så Stim seeder den den sendte.
+   - legger sidens torrent til i samme klient, på de samme filene og med samme kategori eller etikett.
+     Ligger alle filene der med riktig størrelse, seeder den med en gang uten at klienten sjekker dem på nytt
+     (qBittorrents «skip hash check», Deluges seed mode); torrenten du har, har jo sjekket dem. Ellers, og i
+     Transmission og rTorrent, sjekker klienten filene først og seeder når de er hele.
+   - TorrentLeech kjenner ikke en ny torrent de første minuttene, og en klient som hører det, venter en halv
+     time før den spør igjen. Stim ber derfor qBittorrent eller Deluge spørre trackeren på nytt hvert minutt i
+     opptil 20 minutter, til TorrentLeech har registrert den, slik devine gjør. Panelet viser hvordan det går.
 
-Som devine regner Stim ut:
+Som devine regner Stim ut, for NBy:
 
 - **Navn:** torrentens navn. I norske og danske utgivelser skrives Aa, Ae og Oe som Å, Æ og Ø i tittelen
   (`Paa.Tynn.Is.2024…` blir `På.Tynn.Is.2024…`); det kan slås av i innstillingene.
@@ -258,17 +268,24 @@ Som devine regner Stim ut:
   ID-en (eller lenken) i vinduet.
 - **Sesong og episode:** en sesongpakke får episode 0, COMPLETE og pakker med flere sesonger sesong 0.
 
-Klienten må ha SSH satt opp (som for flytting mellom servere). En utgivelse uten NFO lastes opp uten. Stim
-sender ingen beskrivelse, skjermbilder eller tagger, slik devine heller ikke gjør.
+Og for TorrentLeech:
+
+- **Kategori:** ut fra språket i første lydspor i MediaInfo. Alt som ikke er på engelsk, går til
+  *Movies: Foreign* eller *TV: Foreign*. Engelske serier blir *TV: Episodes HD* (fra 720p), *TV: Episodes*
+  eller *TV: Boxsets* for sesongpakker; engelske filmer *Movies: 4K*, *WEBRip*, *Bluray* osv. ut fra navnet.
+- **IMDb:** fra lenken i NFO-en, bare for film.
+
+Klienten må ha SSH satt opp (som for flytting mellom servere). En utgivelse uten NFO lastes opp til NBy uten.
+Stim sender ingen beskrivelse, skjermbilder eller tagger, slik devine heller ikke gjør.
 
 Ser klienten filene under en annen sti enn SSH-brukeren gjør (en klient i Docker som har nedlastingene i
 `/data`, mens de over SSH ligger i `/home/bruker/data`, eller en SFTP-innlogging som er låst til
 hjemmemappen), leter Stim dem opp i hjemmemappen og husker hvordan stiene henger sammen. Finner den dem ikke,
-står stien klienten oppgir i vinduet. Avbryter du, blir det som allerede er
-lastet opp, seedet likevel.
+står stien klienten oppgir i vinduet. Avbryter du, blir det som allerede er lastet opp, seedet likevel.
 
-API-nøkkelen blir på Stim-serveren og sendes aldri til nettleseren. Det gjør heller ikke nedlastingslenken
-fra NBy, som inneholder RSS-nøkkelen din.
+API-nøkkelen og passkeyen blir på Stim-serveren og sendes aldri til nettleseren. Det gjør heller ikke
+nedlastingslenken fra NBy, som inneholder RSS-nøkkelen din. Panelet lenker til torrentens side på NBy og
+TorrentLeech, som ikke inneholder noen nøkler.
 
 ## Trackerfeil og avregistrerte torrenter
 
@@ -385,9 +402,10 @@ STIM_HOST=0.0.0.0 ./bin/stim
 | `STIM_HOST` | `127.0.0.1` | Adressen Stim lytter på. Docker-imaget setter `0.0.0.0`. |
 | `STIM_PORT` | `7846` | Port. |
 | `STIM_CONFIG_DIR` | `config` | Mappen der `instances.json` lagres. |
-| `STIM_NBY_URL` | `https://nordicbytes.org` | Hvor opplastinger går. Bare for testing mot en etterligning av NBy. |
+| `STIM_NBY_URL` | `https://nordicbytes.org` | Hvor opplastinger til NBy går. Bare for testing mot en etterligning. |
+| `STIM_TL_URL` | `https://www.torrentleech.org` | Hvor opplastinger til TorrentLeech går. Bare for testing. |
 
-Opplasting til NBy trenger `mediainfo` (kommandolinjeversjonen) i `PATH`. Docker-imaget har den.
+Opplasting trenger `mediainfo` (kommandolinjeversjonen) i `PATH`. Docker-imaget har den.
 
 ## Utvikling
 
@@ -416,7 +434,9 @@ internal/prowlarr/        søker og henter torrentfiler gjennom Prowlarr
 internal/search/          søk fra grensesnittet og nedlasting til en klient
 internal/mediainfo/       MediaInfo av en fil over SFTP, uten å hente hele filen
 internal/nby/             NBy-API-et, og navn, type og oppløsning slik devine regner dem ut
-internal/upload/          opplasting til NBy (jobber) og seeding av NBy-torrenten etterpå
+internal/tl/              TorrentLeechs opplastings-API, og kategorien slik devine regner den ut
+internal/upload/          opplasting til sidene (jobber), seeding av sidens torrent etterpå, og
+                          oppfølging til TorrentLeech har registrert den
 internal/manager/         én levende klient per instans, samlet og kort mellomlagret visning
 internal/api/             HTTP-API + servering av webgrensesnittet
 internal/webui/           innebygd frontend-build
@@ -463,11 +483,12 @@ Webgrensesnittet henter klienttypene fra `/api/kinds` og trenger ingen endringer
 | `POST` | `/api/transfers/{id}/cancel` | avbryt en flyttejobb |
 | `GET`/`PUT` | `/api/nby/settings` | NBy-innstillingene (nøkkelen vises aldri; utelatt nøkkel = behold, `"clearKey": true` fjerner den) |
 | `POST` | `/api/nby/test` | `{"apiKey"}`: test en nøkkel uten å lagre (tom: den lagrede) |
-| `POST` | `/api/nby/preview` | `{"items": [{"instanceId", "hash"}]}`: hva som vil bli lastet opp, og hva NBy har fra før |
-| `GET` | `/api/nby/uploads` | opplastingsjobber, nyeste først |
-| `POST` | `/api/nby/uploads` | `{"items": [{"instanceId", "hash", "changes": {"name", "tmdb", …}}]}` |
-| `POST` | `/api/nby/uploads/{id}/cancel` | avbryt en opplastingsjobb |
-| `DELETE` | `/api/nby/uploads/{id}` | fjern en ferdig jobb fra listen |
+| `GET`/`PUT` | `/api/tl/settings` | TorrentLeech-innstillingene (passkeyen vises aldri; `"clearKey": true` fjerner den) |
+| `POST` | `/api/uploads/preview` | `{"items": [{"instanceId", "hash"}]}`: hva som vil bli lastet opp til hver side som er satt opp, og hva NBy har fra før |
+| `GET` | `/api/uploads` | opplastingsjobber, nyeste først |
+| `POST` | `/api/uploads` | `{"items": [{"instanceId", "hash", "sites": ["nby", "tl"], "changes": {"name", "tmdb", …}, "tlCategory"}]}` |
+| `POST` | `/api/uploads/{id}/cancel` | avbryt en opplastingsjobb |
+| `DELETE` | `/api/uploads/{id}` | fjern en ferdig jobb fra listen |
 
 ## Kjente begrensninger
 

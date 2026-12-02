@@ -1,12 +1,21 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
-import type { NBySettings, Torrent, UploadChanges, UploadJob, UploadPreview } from '../types';
+import type {
+  NBySettings,
+  TLSettings,
+  Torrent,
+  UploadJob,
+  UploadPreview,
+  UploadRequestItem,
+  UploadSite,
+} from '../types';
 import { count } from '../format';
-import { uploadProblem } from '../text';
+import { siteName, uploadProblem } from '../text';
 
 interface Props {
   torrents: Torrent[];
-  settings: NBySettings | null;
+  nby: NBySettings | null;
+  tl: TLSettings | null;
   onClose: () => void;
   onOpenSettings: () => void;
   onStarted: (job: UploadJob) => void;
@@ -16,11 +25,31 @@ const TYPES: Record<number, string> = { 1: 'Full Disc', 2: 'Remux', 3: 'Encode',
 const RESOLUTIONS: Record<number, string> = {
   1: '4320p', 2: '2160p', 3: '1080p', 4: '1080i', 5: '720p', 6: '576p', 7: '576i', 8: '480p', 9: '480i', 10: 'Annen',
 };
+/** TorrentLeech's categories, as on the site (internal/tl). */
+const TL_CATEGORIES: [number, string][] = [
+  [47, 'Movies: 4K'],
+  [13, 'Movies: Bluray'],
+  [14, 'Movies: BlurayRip'],
+  [37, 'Movies: WEBRip'],
+  [43, 'Movies: HDRip'],
+  [12, 'Movies: DVD-R'],
+  [11, 'Movies: DVDRip/DVDScreener'],
+  [29, 'Movies: Documentary'],
+  [36, 'Movies: Foreign'],
+  [8, 'Movies: Cam'],
+  [9, 'Movies: TS/TC'],
+  [32, 'TV: Episodes HD'],
+  [26, 'TV: Episodes'],
+  [27, 'TV: Boxsets'],
+  [44, 'TV: Foreign'],
+  [34, 'Anime'],
+];
+const SITES: UploadSite[] = ['nby', 'tl'];
+const SITES_KEY = 'stim.upload.sites';
 const pad = (n: number) => String(n).padStart(2, '0');
 
-/** "TV · S01E03 · WEB-DL · 1080p" */
-function summary(p: UploadPreview): string {
-  const d = p.description;
+/** "TV · S01E03 · WEB-DL · 1080p · TMDB 123" */
+function nbySummary(d: NonNullable<UploadPreview['nby']>['description']): string {
   const parts = [d.categoryId === 2 ? 'TV' : 'Film'];
   if (d.categoryId === 2 && d.season !== undefined) {
     if (d.season === 0) parts.push('alle sesonger');
@@ -28,27 +57,41 @@ function summary(p: UploadPreview): string {
     else parts.push(`S${pad(d.season)}E${pad(d.episode)}`);
   }
   parts.push(TYPES[d.typeId] ?? `type ${d.typeId}`, RESOLUTIONS[d.resolutionId] ?? '');
+  if (d.tmdb > 0) parts.push(`TMDB ${d.tmdb}`);
   return parts.filter(Boolean).join(' · ');
 }
 
-/** Problems that keep a torrent from being uploaded at all. A missing TMDB ID can be typed in. */
-const blocking = (p: UploadPreview) => p.problem !== undefined && p.problem !== 'no-tmdb';
+const keyOf = (p: { instanceId: string; hash: string }) => `${p.instanceId}:${p.hash}`;
+const lineOf = (key: string, site: UploadSite) => `${key}|${site}`;
 
-export function UploadDialog({ torrents, settings, onClose, onOpenSettings, onStarted }: Props) {
+/** The sites picked last time, of those set up; all of them the first time. */
+function initialSites(on: Record<UploadSite, boolean>): Set<UploadSite> {
+  let saved: UploadSite[] = [];
+  try {
+    saved = JSON.parse(localStorage.getItem(SITES_KEY) ?? '[]');
+  } catch {
+    // Not available here.
+  }
+  const picked = SITES.filter((s) => on[s] && saved.includes(s));
+  return new Set(picked.length > 0 ? picked : SITES.filter((s) => on[s]));
+}
+
+export function UploadDialog({ torrents, nby, tl, onClose, onOpenSettings, onStarted }: Props) {
+  const ref = useRef<HTMLDivElement>(null);
   // The list is refreshed every few seconds; look at the torrents that were
   // selected when the dialog opened, once.
   const [refs] = useState(() => torrents.map((t) => ({ instanceId: t.instanceId, hash: t.hash })));
   const [subtitle] = useState(() => (torrents.length === 1 ? torrents[0].name : `${count(torrents.length)} torrenter`));
-  const configured = settings?.hasApiKey === true;
-  const ref = useRef<HTMLDivElement>(null);
+  const on: Record<UploadSite, boolean> = { nby: nby?.hasApiKey === true, tl: tl?.hasPasskey === true };
+  const configured = on.nby || on.tl;
+  const [sites, setSites] = useState<Set<UploadSite>>(() => initialSites(on));
   const [previews, setPreviews] = useState<UploadPreview[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [names, setNames] = useState<Record<string, string>>({});
   const [tmdbs, setTmdbs] = useState<Record<string, string>>({});
+  const [tlCats, setTlCats] = useState<Record<string, number>>({});
   const [busy, setBusy] = useState(false);
-
-  const keyOf = (p: { instanceId: string; hash: string }) => `${p.instanceId}:${p.hash}`;
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -64,13 +107,29 @@ export function UploadDialog({ torrents, settings, onClose, onOpenSettings, onSt
     if (!configured) return;
     let stale = false;
     api
-      .previewNBy(refs)
+      .previewUpload(refs)
       .then((list) => {
         if (stale) return;
         setPreviews(list);
-        // Ticked: what can go, and isn't on NBy under the same name already.
-        setPicked(new Set(list.filter((p) => !blocking(p) && p.problem !== 'no-tmdb' && !p.existing?.same).map(keyOf)));
-        setNames(Object.fromEntries(list.map((p) => [keyOf(p), p.description.name])));
+        const lines = new Set<string>();
+        // Ticked: what can go as it is, isn't on NBy under the same name,
+        // and goes to a site once: the same release in two clients is ticked
+        // in the first.
+        const seen = new Set<string>();
+        const once = (p: UploadPreview, site: UploadSite) => {
+          const id = `${site}|${p.source}`;
+          if (seen.has(id)) return false;
+          seen.add(id);
+          return true;
+        };
+        for (const p of list) {
+          if (p.problem) continue;
+          if (p.nby && !p.nby.problem && !p.nby.existing?.same && once(p, 'nby')) lines.add(lineOf(keyOf(p), 'nby'));
+          if (p.tl && !p.tl.problem && once(p, 'tl')) lines.add(lineOf(keyOf(p), 'tl'));
+        }
+        setPicked(lines);
+        setNames(Object.fromEntries(list.filter((p) => p.nby).map((p) => [keyOf(p), p.nby!.description.name])));
+        setTlCats(Object.fromEntries(list.filter((p) => p.tl).map((p) => [keyOf(p), p.tl!.category])));
       })
       .catch((e) => !stale && setError((e as Error).message));
     return () => {
@@ -80,17 +139,38 @@ export function UploadDialog({ torrents, settings, onClose, onOpenSettings, onSt
 
   const tmdbOf = (p: UploadPreview) => {
     const typed = (tmdbs[keyOf(p)] ?? '').trim().replace(/^.*\/(tv|movie)\//, '').replace(/\D.*$/, '');
-    return typed ? Number(typed) : p.description.tmdb;
+    return typed ? Number(typed) : (p.nby?.description.tmdb ?? 0);
   };
-  const ready = (p: UploadPreview) => !blocking(p) && tmdbOf(p) > 0 && (names[keyOf(p)] ?? '').trim() !== '';
+  /** Whether a torrent can go to a site as things stand. */
+  const ready = (p: UploadPreview, site: UploadSite): boolean => {
+    if (p.problem || !sites.has(site)) return false;
+    if (site === 'tl') return !!p.tl && !p.tl.problem;
+    if (!p.nby || (p.nby.problem && p.nby.problem !== 'no-tmdb')) return false;
+    return tmdbOf(p) > 0 && (names[keyOf(p)] ?? '').trim() !== '';
+  };
+  const going = (p: UploadPreview, site: UploadSite) => picked.has(lineOf(keyOf(p), site)) && ready(p, site);
 
-  const chosen = (previews ?? []).filter((p) => picked.has(keyOf(p)) && ready(p));
+  const list = previews ?? [];
+  const perSite = SITES.map((s) => [s, list.filter((p) => going(p, s)).length] as const).filter(([, n]) => n > 0);
+  const total = perSite.reduce((n, [, k]) => n + k, 0);
 
-  const toggle = (key: string, on: boolean) =>
+  const toggleLine = (line: string, value: boolean) =>
     setPicked((prev) => {
       const next = new Set(prev);
-      if (on) next.add(key);
-      else next.delete(key);
+      if (value) next.add(line);
+      else next.delete(line);
+      return next;
+    });
+  const toggleSite = (site: UploadSite, value: boolean) =>
+    setSites((prev) => {
+      const next = new Set(prev);
+      if (value) next.add(site);
+      else next.delete(site);
+      try {
+        localStorage.setItem(SITES_KEY, JSON.stringify([...next]));
+      } catch {
+        // Remembering is a nicety.
+      }
       return next;
     });
 
@@ -98,16 +178,21 @@ export function UploadDialog({ torrents, settings, onClose, onOpenSettings, onSt
     setBusy(true);
     setError(null);
     try {
-      const job = await api.startUpload(
-        chosen.map((p) => {
-          const changes: UploadChanges = {};
-          const name = (names[keyOf(p)] ?? '').trim();
-          if (name && name !== p.description.name) changes.name = name;
-          if (tmdbOf(p) !== p.description.tmdb) changes.tmdb = tmdbOf(p);
-          return { instanceId: p.instanceId, hash: p.hash, changes };
-        }),
-      );
-      onStarted(job);
+      const items: UploadRequestItem[] = [];
+      for (const p of list) {
+        const want = SITES.filter((s) => going(p, s));
+        if (want.length === 0) continue;
+        const key = keyOf(p);
+        const item: UploadRequestItem = { instanceId: p.instanceId, hash: p.hash, sites: want, changes: {} };
+        if (want.includes('nby') && p.nby) {
+          const name = (names[key] ?? '').trim();
+          if (name && name !== p.nby.description.name) item.changes.name = name;
+          if (tmdbOf(p) !== p.nby.description.tmdb) item.changes.tmdb = tmdbOf(p);
+        }
+        if (want.includes('tl') && p.tl && tlCats[key] !== p.tl.category) item.tlCategory = tlCats[key];
+        items.push(item);
+      }
+      onStarted(await api.startUpload(items));
     } catch (e) {
       setError((e as Error).message);
       setBusy(false);
@@ -120,82 +205,151 @@ export function UploadDialog({ torrents, settings, onClose, onOpenSettings, onSt
         <div className="dialog-body">
           <div>
             <h2 className="dialog-title" id="upload-title">
-              Last opp til NBy
+              Last opp
             </h2>
-            <p className="hint">
-              {subtitle}
-            </p>
+            <p className="hint">{subtitle}</p>
           </div>
 
           {!configured && (
             <p>
-              Stim trenger en API-nøkkel fra NBy for å laste opp. Legg den inn under Innstillinger, i delen Opplasting
-              til NBy.
+              Stim trenger en API-nøkkel fra NBy eller passkeyen fra TorrentLeech for å laste opp. Legg dem inn under
+              Innstillinger.
             </p>
           )}
 
-          {configured && !previews && !error && <p className="hint">Leser NFO-ene og ser etter dem på NBy …</p>}
+          {configured && (
+            <fieldset className="upload-sites">
+              <legend className="field-label">Til</legend>
+              {SITES.map((s) => (
+                <label
+                  key={s}
+                  className="check"
+                  title={on[s] ? undefined : 'Ikke satt opp ennå: legg inn nøkkelen under Innstillinger'}
+                >
+                  <input
+                    type="checkbox"
+                    checked={on[s] && sites.has(s)}
+                    disabled={!on[s] || busy}
+                    onChange={(e) => toggleSite(s, e.target.checked)}
+                  />
+                  <span>
+                    {siteName[s]}
+                    {!on[s] && <span className="hint"> (ikke satt opp)</span>}
+                  </span>
+                </label>
+              ))}
+            </fieldset>
+          )}
+
+          {configured && !previews && !error && (
+            <p className="hint">Leser NFO, lager MediaInfo og ser etter dem på NBy …</p>
+          )}
 
           {previews && (
             <ul className="upload-list">
               {previews.map((p) => {
                 const key = keyOf(p);
-                const block = blocking(p);
                 return (
-                  <li key={key} className={`upload-row${block ? ' is-blocked' : ''}`}>
-                    <input
-                      type="checkbox"
-                      className="upload-check"
-                      checked={picked.has(key) && ready(p)}
-                      disabled={!ready(p)}
-                      onChange={(e) => toggle(key, e.target.checked)}
-                      aria-label={`Last opp ${p.source}`}
-                    />
-                    <div className="upload-main">
-                      {block ? (
-                        <p className="upload-name">{p.source || p.hash}</p>
-                      ) : (
+                  <li key={key} className={`upload-row${p.problem ? ' is-blocked' : ''}`}>
+                    <p className="upload-source" title={p.source}>
+                      {p.source || p.hash}
+                    </p>
+                    <p className="upload-meta">
+                      {p.client && `fra ${p.client}`}
+                      {!p.problem && (p.nfo ? ` · ${p.nfo}` : ' · uten NFO')}
+                    </p>
+                    {p.problem && <p className="upload-problem">{uploadProblem(p.problem, p.detail, p.client)}</p>}
+
+                    {!p.problem && sites.has('nby') && p.nby && (
+                      <div className="upload-site">
                         <input
-                          type="text"
-                          className="upload-name-input"
-                          value={names[key] ?? ''}
-                          onChange={(e) => setNames((prev) => ({ ...prev, [key]: e.target.value }))}
-                          aria-label="Navn på NBy"
-                          spellCheck={false}
+                          type="checkbox"
+                          className="upload-check"
+                          checked={going(p, 'nby')}
+                          disabled={!ready(p, 'nby')}
+                          onChange={(e) => toggleLine(lineOf(key, 'nby'), e.target.checked)}
+                          aria-label={`Last opp ${p.source} til NBy`}
                         />
-                      )}
-                      {!block && (
-                        <p className="upload-meta">
-                          {summary(p)}
-                          {p.description.tmdb > 0 && ` · TMDB ${p.description.tmdb}`}
-                          {p.nfo ? ` · ${p.nfo}` : ' · uten NFO'}
-                          {p.client && ` · fra ${p.client}`}
-                        </p>
-                      )}
-                      {p.problem === 'no-tmdb' && (
-                        <label className="upload-tmdb">
-                          <span>{uploadProblem(p.problem, p.detail)} TMDB-ID:</span>
-                          <input
-                            type="text"
-                            inputMode="numeric"
-                            value={tmdbs[key] ?? ''}
-                            onChange={(e) => {
-                              setTmdbs((prev) => ({ ...prev, [key]: e.target.value }));
-                              toggle(key, true);
-                            }}
-                            placeholder="f.eks. 331766 eller lenken"
-                          />
-                        </label>
-                      )}
-                      {block && <p className="upload-problem">{uploadProblem(p.problem, p.detail, p.client)}</p>}
-                      {p.existing?.same && <p className="upload-problem">Ligger allerede på NBy med samme navn.</p>}
-                      {p.existing?.similar && p.existing.similar.length > 0 && (
-                        <p className="upload-similar" title={p.existing.similar.join('\n')}>
-                          NBy har også: {p.existing.similar.slice(0, 3).join(', ')}
-                          {p.existing.similar.length > 3 && ` og ${count(p.existing.similar.length - 3)} til`}
-                        </p>
-                      )}
-                    </div>
+                        <span className="upload-site-name">NBy</span>
+                        <div className="upload-main">
+                          {p.nby.problem && p.nby.problem !== 'no-tmdb' ? (
+                            <p className="upload-problem">
+                              {uploadProblem(p.nby.problem, p.nby.detail, p.client, 'nby')}
+                            </p>
+                          ) : (
+                            <>
+                              <input
+                                type="text"
+                                className="upload-name-input"
+                                value={names[key] ?? ''}
+                                onChange={(e) => setNames((prev) => ({ ...prev, [key]: e.target.value }))}
+                                aria-label="Navn på NBy"
+                                spellCheck={false}
+                              />
+                              <p className="upload-meta">{nbySummary(p.nby.description)}</p>
+                            </>
+                          )}
+                          {p.nby.problem === 'no-tmdb' && (
+                            <label className="upload-tmdb">
+                              <span>{uploadProblem(p.nby.problem, p.nby.detail)} TMDB-ID:</span>
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                value={tmdbs[key] ?? ''}
+                                onChange={(e) => {
+                                  setTmdbs((prev) => ({ ...prev, [key]: e.target.value }));
+                                  toggleLine(lineOf(key, 'nby'), true);
+                                }}
+                                placeholder="f.eks. 331766 eller lenken"
+                              />
+                            </label>
+                          )}
+                          {p.nby.existing?.same && (
+                            <p className="upload-problem">Ligger allerede på NBy med samme navn.</p>
+                          )}
+                          {p.nby.existing?.similar && p.nby.existing.similar.length > 0 && (
+                            <p className="upload-similar" title={p.nby.existing.similar.join('\n')}>
+                              NBy har også: {p.nby.existing.similar.slice(0, 3).join(', ')}
+                              {p.nby.existing.similar.length > 3 && ` og ${count(p.nby.existing.similar.length - 3)} til`}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    {!p.problem && sites.has('tl') && p.tl && (
+                      <div className="upload-site">
+                        <input
+                          type="checkbox"
+                          className="upload-check"
+                          checked={going(p, 'tl')}
+                          disabled={!ready(p, 'tl')}
+                          onChange={(e) => toggleLine(lineOf(key, 'tl'), e.target.checked)}
+                          aria-label={`Last opp ${p.source} til TorrentLeech`}
+                        />
+                        <span className="upload-site-name">TL</span>
+                        <div className="upload-main">
+                          {p.tl.problem ? (
+                            <p className="upload-problem">{uploadProblem(p.tl.problem, p.tl.detail, p.client, 'tl')}</p>
+                          ) : (
+                            <div className="upload-tl">
+                              <select
+                                value={tlCats[key] ?? p.tl.category}
+                                onChange={(e) => setTlCats((prev) => ({ ...prev, [key]: Number(e.target.value) }))}
+                                aria-label="Kategori på TorrentLeech"
+                              >
+                                {TL_CATEGORIES.map(([id, label]) => (
+                                  <option key={id} value={id}>
+                                    {label}
+                                  </option>
+                                ))}
+                              </select>
+                              {p.tl.imdb && <span className="upload-meta">IMDb {p.tl.imdb}</span>}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )}
                   </li>
                 );
               })}
@@ -204,20 +358,26 @@ export function UploadDialog({ torrents, settings, onClose, onOpenSettings, onSt
 
           {configured && (
             <p className="hint">
-              Stim lager MediaInfo av videofilen (første episode i en sesongpakke) og sender med NFO-en når det finnes
-              en, slik devine gjør.
-              Opplastingen er {settings?.anonymous ? 'anonym' : 'med brukernavnet ditt'}. Etterpå legges NBy-torrenten
-              til i samme klient, på de samme filene, og seeder med en gang uten å sjekke dem på nytt.
+              Stim leser NFO-en og lager MediaInfo av videofilen (første episode i en sesongpakke) én gang for begge
+              sidene, slik devine gjør. NBy får NFO og MediaInfo{nby?.anonymous ? ', anonymt' : ''}. TorrentLeech får
+              NFO-en, eller MediaInfo når utgivelsen ikke har noen. Etterpå legges torrenten fra hver side til i samme
+              klient, på de samme filene, og seeder med en gang.
             </p>
           )}
           {error && <p className="status-bad">{error}</p>}
           <div className="dialog-actions">
+            {perSite.length > 0 && (
+              <span className="upload-count">
+                {perSite.map(([s, n]) => `${count(n)} til ${siteName[s]}`).join(' og ')}
+              </span>
+            )}
+            <span className="dialog-spacer" />
             <button type="button" className="btn" onClick={onClose}>
               Avbryt
             </button>
             {configured ? (
-              <button type="button" className="btn btn-primary" onClick={start} disabled={busy || chosen.length === 0}>
-                {chosen.length <= 1 ? 'Last opp' : `Last opp ${count(chosen.length)}`}
+              <button type="button" className="btn btn-primary" onClick={start} disabled={busy || total === 0}>
+                Last opp
               </button>
             ) : (
               <button type="button" className="btn btn-primary" onClick={onOpenSettings}>

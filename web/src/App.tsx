@@ -1,6 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from './api';
-import type { InstanceConfig, InstanceStatus, KindInfo, NBySettings, Snapshot, Torrent, TransferJob, UploadJob } from './types';
+import type {
+  InstanceConfig,
+  InstanceStatus,
+  KindInfo,
+  NBySettings,
+  Snapshot,
+  TLSettings,
+  Torrent,
+  TransferJob,
+  UploadJob,
+} from './types';
 import { count, rate } from './format';
 import { connectionProblem } from './text';
 import { InstanceDialog } from './components/InstanceDialog';
@@ -89,6 +99,7 @@ export default function App() {
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [uploadOpen, setUploadOpen] = useState(false);
   const [nby, setNBy] = useState<NBySettings | null>(null);
+  const [tl, setTL] = useState<TLSettings | null>(null);
   const [uploads, setUploads] = useState<UploadJob[]>([]);
   const [jobs, setJobs] = useState<TransferJob[]>([]);
   const [dismissed, setDismissed] = useState<Set<string>>(() => loadSet(DISMISSED_KEY));
@@ -197,7 +208,7 @@ export default function App() {
     wasRunning.current = anyRunning;
   }, [anyRunning, refresh]);
 
-  // Uploads to NBy, polled the same way. Nothing to ask for until a key is saved.
+  // Uploads, polled the same way. Nothing to ask for until a site is set up.
   const loadUploads = useCallback(async () => {
     try {
       setUploads(await api.uploads());
@@ -210,16 +221,20 @@ export default function App() {
       .nbySettings()
       .then(setNBy)
       .catch(() => undefined);
+    api
+      .tlSettings()
+      .then(setTL)
+      .catch(() => undefined);
   }, []);
   const anyUploading = uploads.some((j) => !j.finishedAt);
-  const watchUploads = nby?.hasApiKey === true || uploads.length > 0;
+  const watchUploads = nby?.hasApiKey === true || tl?.hasPasskey === true || uploads.length > 0;
   useEffect(() => {
     if (!watchUploads) return;
     loadUploads();
     const timer = window.setInterval(loadUploads, anyUploading ? TRANSFER_POLL_MS : POLL_MS * 4);
     return () => window.clearInterval(timer);
   }, [loadUploads, anyUploading, watchUploads]);
-  // The NBy torrent shows up in the list when an upload finishes.
+  // The sites' torrents show up in the list when an upload finishes.
   const wasUploading = useRef(false);
   useEffect(() => {
     if (wasUploading.current && !anyUploading) refresh();
@@ -241,6 +256,10 @@ export default function App() {
     api
       .nbySettings()
       .then(setNBy)
+      .catch(() => undefined);
+    api
+      .tlSettings()
+      .then(setTL)
       .catch(() => undefined);
   };
   const closeUpload = useCallback(() => setUploadOpen(false), []);
@@ -602,6 +621,7 @@ export default function App() {
           onBack={backToList}
           revision={configRevision}
           onNBy={setNBy}
+          onTL={setTL}
         />
       ) : (
       <>
@@ -725,7 +745,7 @@ export default function App() {
               className="btn"
               onClick={openUpload}
               disabled={selectedTorrents.length === 0}
-              title="Last opp til NBy"
+              title="Last opp til NBy eller TorrentLeech"
             >
               Last opp …
             </button>
@@ -873,7 +893,8 @@ export default function App() {
       {uploadOpen && (
         <UploadDialog
           torrents={selectedTorrents}
-          settings={nby}
+          nby={nby}
+          tl={tl}
           onClose={closeUpload}
           onOpenSettings={() => {
             setUploadOpen(false);

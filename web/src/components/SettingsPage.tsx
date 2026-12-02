@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api';
-import type { InstanceConfig, InstanceStatus, KindInfo, NBySettings } from '../types';
+import type { InstanceConfig, InstanceStatus, KindInfo, NBySettings, TLSettings } from '../types';
 import { bytes, count } from '../format';
 import { instanceProblemShort } from '../text';
 import { DEFAULT_PREFS, type ColumnPrefs } from '../columns';
@@ -22,6 +22,8 @@ interface Props {
   revision: number;
   /** Called when the NBy settings change, so the upload button follows. */
   onNBy: (s: NBySettings) => void;
+  /** Called when the TorrentLeech settings change. */
+  onTL: (s: TLSettings) => void;
 }
 
 const buildStamp = new Intl.DateTimeFormat('nb-NO', {
@@ -162,6 +164,8 @@ export function SettingsPage(props: Props) {
 
       <NBySection onChange={props.onNBy} />
 
+      <TLSection onChange={props.onTL} />
+
       <section className="settings-section" aria-labelledby="settings-display">
         <h2 id="settings-display" className="settings-heading">
           Visning
@@ -212,6 +216,83 @@ export function SettingsPage(props: Props) {
 }
 
 /** Where Stim searches trackers: a Prowlarr address and its API key. */
+function TLSection({ onChange }: { onChange: (s: TLSettings) => void }) {
+  const [key, setKey] = useState('');
+  const [set, setSet] = useState<TLSettings | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
+
+  useEffect(() => {
+    api
+      .tlSettings()
+      .then(setSet)
+      .catch(() => undefined);
+  }, []);
+
+  const save = async (change: { passkey?: string; clearKey?: boolean }, done: string) => {
+    setBusy(true);
+    try {
+      const s = await api.saveTLSettings(change);
+      setSet(s);
+      onChange(s);
+      setKey('');
+      setStatus({ ok: true, text: done });
+    } catch (err) {
+      setStatus({ ok: false, text: (err as Error).message });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="settings-section" aria-labelledby="settings-tl">
+      <h2 id="settings-tl" className="settings-heading">
+        Opplasting til TorrentLeech
+      </h2>
+      <p className="hint">
+        Stim laster opp til TorrentLeech med opplastings-API-et, som devine gjør. Det krever at du er fullverdig
+        uploader; nøkkelen er «Torrent Passkey» på profilen din på TorrentLeech. Den blir værende på Stim-serveren.
+        TorrentLeech har ingen måte å teste den på uten å laste opp, så første opplasting viser om den virker.
+      </p>
+      <form
+        className="settings-form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (key.trim()) void save({ passkey: key.trim() }, 'Passkeyen er lagret.');
+        }}
+      >
+        <label className="field field-grow">
+          <span className="field-label">Passkey</span>
+          <input
+            type="password"
+            value={key}
+            onChange={(e) => setKey(e.target.value)}
+            placeholder={set?.hasPasskey ? 'Uendret' : ''}
+            autoComplete="new-password"
+          />
+        </label>
+        <div className="dialog-actions">
+          {set?.hasPasskey && (
+            <button
+              type="button"
+              className="btn btn-quiet"
+              onClick={() => void save({ clearKey: true }, 'Passkeyen er fjernet.')}
+              disabled={busy}
+            >
+              Fjern passkeyen
+            </button>
+          )}
+          <span className="dialog-spacer" />
+          <button type="submit" className="btn btn-primary" disabled={busy || !key.trim()}>
+            Lagre
+          </button>
+        </div>
+        {status && <p className={status.ok ? 'status-ok' : 'status-bad'}>{status.text}</p>}
+      </form>
+    </section>
+  );
+}
+
 function NBySection({ onChange }: { onChange: (s: NBySettings) => void }) {
   const [key, setKey] = useState('');
   const [set, setSet] = useState<NBySettings | null>(null);
